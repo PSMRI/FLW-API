@@ -962,18 +962,18 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
             }
             Integer stateCode = userService.getUserDetail(ashaId).getStateId();
-
-
+//
+//            if(){
+//                List<IncentiveActivityRecord> dbRecords =
+//                        incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
+//                incentiveActivityRecord=   dbRecords
+//                        .stream()
+//                        .filter(r -> approvalStatusID == 0 ||
+//                                approvalStatusID.equals(r.getApprovalStatus()))
+//                        .collect(Collectors.toList());
+//            }else
             List<IncentiveActivityRecord> incentiveActivityRecord = null;
-             if(stateCode.equals(StateCode.AM.getStateCode())){
-                 List<IncentiveActivityRecord> dbRecords =
-                         incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
-                 incentiveActivityRecord=   dbRecords
-                         .stream()
-                         .filter(r -> approvalStatusID == 0 ||
-                                 approvalStatusID.equals(r.getApprovalStatus()))
-                         .collect(Collectors.toList());
-             }else if(stateCode.equals(StateCode.CG.getStateCode())){
+             if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
                  List<IncentiveActivityRecord> dbRecords =
                          incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
 
@@ -1613,7 +1613,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                      if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())) {
                          if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
                              updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
-                                     ashaId, 101, startDate, endDate,
+                                     ashaId, 105, startDate, endDate,
                                      approvalDate, ashaSupervisorUserId,
                                      ashaSupervisorDetails.getUserName());
                          }else if("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())){
