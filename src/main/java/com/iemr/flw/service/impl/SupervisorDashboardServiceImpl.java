@@ -1611,11 +1611,20 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                  } else {
 
                      if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())) {
+                         if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                             updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
+                                     ashaId, 101, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId,
+                                     ashaSupervisorDetails.getUserName());
+                         }else if("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())){
 
-                         updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
-                                 ashaId, approvalStatus, startDate, endDate,
-                                 approvalDate, ashaSupervisorUserId,
-                                 ashaSupervisorDetails.getUserName());
+                             updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRangeForDefaultActivity(
+                                     ashaId, approvalStatus, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId,
+                                     ashaSupervisorDetails.getUserName());
+
+                         }
+
 
                      } else if(ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())){
 
