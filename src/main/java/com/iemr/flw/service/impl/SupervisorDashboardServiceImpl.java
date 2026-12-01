@@ -863,7 +863,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             logger.info("ASHA_ID"+ashaId);
             List<Object[]> countList =null;
 
-            if(supervisorstateCode.equals(StateCode.CG.getStateCode())){
+            if(supervisorstateCode.equals(StateCode.CG.getStateCode()) || supervisorstateCode.equals(StateCode.AM.getStateCode())){
 
                 if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                     if(approvalStatusID.equals(106)){
@@ -895,18 +895,12 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                 }
 
-            }else  if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
-                countList = incentiveRecordRepo.getStatusCountByAshaId(ashaId, startDate, endDate);
-
             }
 
             Long totalAmount = null;
             if (userService.getUserDetail(ashaId) != null) {
                 Integer stateCode = userService.getUserDetail(ashaId).getStateId();
-                if(stateCode.equals(StateCode.AM.getStateCode())){
-                    totalAmount = incentiveRecordRepo.getTotalAmountByAsha(
-                            ashaId, startDate, endDate, approvalStatusID, stateCode);
-                }else if(stateCode.equals(StateCode.CG.getStateCode())){
+                if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
 
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         totalAmount = incentiveRecordRepo.getDefaultActivityTotalAmountByAsha(
