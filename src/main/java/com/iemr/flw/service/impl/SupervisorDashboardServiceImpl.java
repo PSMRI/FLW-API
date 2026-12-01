@@ -1898,7 +1898,6 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 items.add(item);
             });
 
-            // Agar saare records ka activity code null tha
             if (items.isEmpty()) {
                 logger.info(
                         "No valid payment items found for asha {}, payment not triggered",
@@ -1923,7 +1922,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                             UUID.randomUUID().toString(),
                             "AMRIT",
                             period,
-                            String.valueOf(30638),
+                            String.valueOf(empId),
                             timestamp,
                             verifiedBy,
                             items
