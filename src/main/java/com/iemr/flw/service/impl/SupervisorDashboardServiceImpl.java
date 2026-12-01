@@ -223,27 +223,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             Timestamp endDate = Timestamp.valueOf(endLocalDate.atStartOfDay());
             logger.info("Asha ID" + ashaIDs);
 
-            if(stateId.equals(StateCode.AM.getStateCode())){
-                List<Object[]> statusRows = dashboardRepo.getIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
-                if (statusRows != null) {
-                    for (Object[] sRow : statusRows) {
-                        long verified = ((Number) sRow[2]).longValue();
-                        long rejected = ((Number) sRow[3]).longValue();
-                        long pending = ((Number) sRow[4]).longValue();
-
-                        if (verified > 0) overallVerified += 1;
-                        if (rejected > 0) overallRejected += 1;
-                        if (pending > 0) overallPending += 1;
-                    }
-                }
-                List<Object[]> unclaimedRows = dashboardRepo.getUnclaimedCountByAshaIds(ashaIDs, startDate, endDate);
-                if (unclaimedRows != null) {
-                    for (Object[] uRow : unclaimedRows) {
-                        long count = ((Number) uRow[1]).longValue();
-                        if (count > 0) overallUnclaimed += 1;
-                    }
-                }
-            }else if (stateId.equals(StateCode.CG.getStateCode())) {
+           if (stateId.equals(StateCode.CG.getStateCode()) || stateId.equals(StateCode.AM.getStateCode())) {
 
             if ("ASHA Supervisor".equalsIgnoreCase(rollName)) {
 
