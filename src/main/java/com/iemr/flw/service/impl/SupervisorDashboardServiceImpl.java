@@ -1634,7 +1634,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                                  Long id = Long.parseLong(incentiveId.trim());
 
-                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveId(id, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
+                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveId(id, ashaId, 105, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
 
                              }
                          }
