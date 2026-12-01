@@ -1421,7 +1421,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 logger.info("101={}, 102={}, 103={}, 101+105={}",
                         counts[0], counts[1], counts[2], counts[3]);
 
-                if(stateCode.equals(StateCode.CG.getStateCode())){
+                if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
                     if(roleName.equalsIgnoreCase("ANM")){
                         verified = counts[0] != null ? ((Number) counts[0]).longValue() : 0;
                         rejected = counts[2] != null ? ((Number) counts[2]).longValue() : 0;
@@ -1732,8 +1732,6 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                 boolean isApproved = !approvalStatus.equals(IncentiveApprovalStatus.REJECTED.getCode());
 
-                // Final approval: AM mein supervisor/CHO, CG mein sirf ANM
-                // (CG mein ASHA Supervisor ka status 105 intermediate hai, uspar payment nahi)
                 boolean isFinalApprover =
                         ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
                                 || (ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())
