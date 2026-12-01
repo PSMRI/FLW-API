@@ -815,18 +815,22 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                 supervisorId, approvalStatusID, startDate, endDate);
                     }
                 }else if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
-                    rows = ashaSupervisorLoginRepo.getAshasAtFacility(
-                            supervisorId, approvalStatusID, startDate, endDate);
+                    if("ASHA Supervisor".equalsIgnoreCase(roleName)){
+                        rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
+                                supervisorId, approvalStatusID, startDate, endDate);
+                    }
                 }
             } else {
                 if(supervisorstateCode.equals(StateCode.CG.getStateCode())){
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
-                                supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                                supervisorId, approvalStatusID, startDate, endDate);
                     }
                 }else if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
-                    rows = ashaSupervisorLoginRepo.getAshasAtFacility(
-                            supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                    if("ASHA Supervisor".equalsIgnoreCase(roleName)){
+                        rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
+                                supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                    }
                 }
 
 
