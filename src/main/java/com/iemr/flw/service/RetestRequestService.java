@@ -99,7 +99,8 @@ public class RetestRequestService {
     private static final String SYNC_CHANGED_KEYS_SQL = "SELECT r.RetestRequestID " + FROM_JOINS
             + "WHERE " + SYNC_SCOPE
             + "AND (r.LastModDate >= :since OR r.CreatedDate >= :since "
-            + "  OR EXISTS (" + ACTION_OF_REQUEST + " AND ra.ActedAt >= :since))";
+            + "  OR EXISTS (" + ACTION_OF_REQUEST + " AND ra.ActedAt >= :since)) "
+            + "AND r.RetestRequestID > :after ORDER BY r.RetestRequestID LIMIT :limit";
 
     /**
      * Open retests of a beneficiary for one test not yet marked, to mark when a result is submitted for it.
@@ -182,14 +183,18 @@ public class RetestRequestService {
     /**
      * Keys (RetestRequestID) of requests in the sync scope that changed, or whose test was ordered or
      * changed status, at or after sinceEpochSeconds. Some may no longer be pending; see pendingByIds.
+     * Keyset-paged: at most limit keys above afterKey, in key order.
      */
     @Transactional(readOnly = true)
     @SuppressWarnings("unchecked")
-    public List<Long> changedKeysSince(Integer psm, List<Integer> villages, long sinceEpochSeconds) {
+    public List<Long> changedKeysSince(Integer psm, List<Integer> villages, long sinceEpochSeconds, long afterKey,
+                                       int limit) {
         List<Object> rows = em.createNativeQuery(SYNC_CHANGED_KEYS_SQL)
                 .setParameter("psm", psm)
                 .setParameter("villages", villages)
                 .setParameter("since", new Timestamp(sinceEpochSeconds * 1000))
+                .setParameter("after", afterKey)
+                .setParameter("limit", limit)
                 .getResultList();
         List<Long> keys = new ArrayList<>(rows.size());
         for (Object r : rows) keys.add(((Number) r).longValue());

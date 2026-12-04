@@ -1240,12 +1240,13 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         } else {
             dto = withBeneficiaryLock(request.getBeneficiaryId(),
                     () -> submitManualResultLocked(request, actingUserName));
+            // Only a submitted result resolves a retest; closing an order without one leaves it pending.
+            markRetestsSubmitted(request.getBeneficiaryId(), orderType.name(), actingUserName);
         }
-        markRetestsSubmitted(request.getBeneficiaryId(), orderType.name(), actingUserName);
         return dto;
     }
 
-    // The test was submitted for this beneficiary: a Clinical Specialist retest of it (if any) is done on
+    // A result was submitted for this beneficiary: a Clinical Specialist retest of it (if any) is done on
     // the camp, so it leaves the retest list and the changes feed tells the app to delete it. Never throws —
     // the submitted result is already saved and must not be undone by this.
     private void markRetestsSubmitted(Long beneficiaryId, String orderType, String actingUserName) {

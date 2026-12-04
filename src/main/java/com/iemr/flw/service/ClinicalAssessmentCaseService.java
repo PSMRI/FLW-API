@@ -89,13 +89,14 @@ public class ClinicalAssessmentCaseService {
      * Beneficiaries in scope with a case whose case row, any assessment or any retest request changed at
      * or after :since, deleted or not, so beneficiaries that are no longer listed are found too.
      */
-    private static final String SYNC_CHANGED_KEYS_SQL = "SELECT DISTINCT " + BEN_ID + " " + CASE_FROM
+    private static final String SYNC_CHANGED_KEYS_SQL = "SELECT DISTINCT " + BEN_ID + " AS ben " + CASE_FROM
             + "WHERE " + SYNC_SCOPE + "AND " + BEN_ID + " IS NOT NULL "
             + "AND (c.LastModDate >= :since OR c.CreatedDate >= :since "
             + "  OR EXISTS (SELECT 1 FROM db_iemr.t_clinical_assessment a WHERE a.CaseID = c.CaseID "
             + "             AND (a.LastModDate >= :since OR a.CreatedDate >= :since)) "
             + "  OR EXISTS (SELECT 1 FROM db_iemr.t_clinical_assessment_retest_request r WHERE r.CaseID = c.CaseID "
-            + "             AND (r.LastModDate >= :since OR r.CreatedDate >= :since)))";
+            + "             AND (r.LastModDate >= :since OR r.CreatedDate >= :since))) "
+            + "AND " + BEN_ID + " > :after ORDER BY ben LIMIT :limit";
 
     /** Which of these beneficiary IDs still have an assessed case. Parameter: :ids. */
     private static final String SYNC_ASSESSED_BENS_SQL = "SELECT DISTINCT " + BEN_ID + " " + CASE_FROM
@@ -127,14 +128,18 @@ public class ClinicalAssessmentCaseService {
     /**
      * Beneficiary IDs in the sync scope whose cases, assessments or retest requests changed at or after
      * sinceEpochSeconds. Some may no longer be listed; see assessedBeneficiaryIds.
+     * Keyset-paged: at most limit IDs above afterKey, in ID order.
      */
     @Transactional(readOnly = true)
     @SuppressWarnings("unchecked")
-    public List<Long> changedKeysSince(Integer psm, List<Integer> villages, long sinceEpochSeconds) {
+    public List<Long> changedKeysSince(Integer psm, List<Integer> villages, long sinceEpochSeconds, long afterKey,
+                                       int limit) {
         List<Object> rows = em.createNativeQuery(SYNC_CHANGED_KEYS_SQL)
                 .setParameter("psm", psm)
                 .setParameter("villages", villages)
                 .setParameter("since", new Timestamp(sinceEpochSeconds * 1000))
+                .setParameter("after", afterKey)
+                .setParameter("limit", limit)
                 .getResultList();
         List<Long> keys = new ArrayList<>(rows.size());
         for (Object r : rows) if (r != null) keys.add(((Number) r).longValue());
