@@ -32,6 +32,7 @@ import com.iemr.flw.repo.iemr.TBSuspectedRepo;
 import com.iemr.flw.service.CampConfigService;
 import com.iemr.flw.service.DiagnosticDocumentService;
 import com.iemr.flw.service.DiagnosticOrderService;
+import com.iemr.flw.service.RetestRequestService;
 import com.iemr.flw.service.TBStopVisitService;
 import com.iemr.flw.utils.JwtUtil;
 import com.google.common.cache.CacheBuilder;
@@ -62,6 +63,15 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     private static final Set<String> BLOCKING_STATUSES = Set.of(
             DiagnosticOrderStatus.PENDING.name(),
             DiagnosticOrderStatus.COMPLETED.name(),
+            DiagnosticOrderStatus.MANUAL_ENTRY.name(),
+            DiagnosticOrderStatus.INVALID.name());
+
+    // Statuses of an earlier visit's order that stop /order/push from creating a new order (the existing
+    // one is returned instead). COMPLETED and FAILED do not block: a finished or failed test can be
+    // ordered again, e.g. a retest the Clinical Specialist asked for. BLOCKING_STATUSES (above) still
+    // guards the automatic retest after an invalid result.
+    private static final Set<String> PUSH_BLOCKING_STATUSES = Set.of(
+            DiagnosticOrderStatus.PENDING.name(),
             DiagnosticOrderStatus.MANUAL_ENTRY.name(),
             DiagnosticOrderStatus.INVALID.name());
 
@@ -103,6 +113,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
     @Autowired
     private DiagnosticDocumentRepo diagnosticDocumentRepo;
+
+    @Autowired
+    private RetestRequestService retestRequestService;
 
     @Autowired
     private CampConfigService campConfigService;
@@ -254,17 +267,17 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         if (existing.isPresent()) {
             String existingStatus = existing.get().getStatus();
             if (!DiagnosticOrderStatus.FAILED.name().equals(existingStatus)
-                    && !DiagnosticOrderStatus.CLOSED.name().equals(existingStatus)) {
-                // Still active or already resolved (PENDING/COMPLETED/legacy IN_PROGRESS/MANUAL_ENTRY)
-                // — returned as-is.
+                    && !DiagnosticOrderStatus.CLOSED.name().equals(existingStatus)
+                    && !DiagnosticOrderStatus.COMPLETED.name().equals(existingStatus)) {
+                // Still active (PENDING/legacy IN_PROGRESS/MANUAL_ENTRY/INVALID) — returned as-is.
                 return existing.get();
             }
-            // FAILED and CLOSED are never reused, even for the same visit — both stay as-is for
-            // history, and a fresh push always creates a brand new row instead of overwriting either.
+            // FAILED, CLOSED and COMPLETED are never reused, even for the same visit — all stay as-is
+            // for history, and a fresh push always creates a brand new row instead of overwriting them.
         }
 
         if (latestForType.isPresent()
-                && BLOCKING_STATUSES.contains(latestForType.get().getStatus())
+                && PUSH_BLOCKING_STATUSES.contains(latestForType.get().getStatus())
                 && !visitCode.equals(latestForType.get().getVisitCode())) {
             DiagnosticOrder blocker = latestForType.get();
             logger.info("Duplicate order push suppressed for beneficiaryId={}, orderType={}: unresolved order id={} "
@@ -273,7 +286,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             return blocker;
         }
 
-        // Neither FAILED nor CLOSED is ever reused above, so this is always a brand new row — a
+        // No FAILED, CLOSED or COMPLETED order is ever reused above, so this is always a brand new row — a
         // beneficiary's diagnostic order history is a sequence of rows, not one row overwritten in place.
         DiagnosticOrder order = new DiagnosticOrder();
         order.setVanID(vanID);
@@ -1219,15 +1232,34 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
         String actingUserName = resolveActingUserName(jwtToken);
 
+        DiagnosticOrderResultDto dto;
         if (close != null) {
             DiagnosticOrder closed = closeOrderManually(request.getBeneficiaryId(), orderType, close, actingUserName);
-            DiagnosticOrderResultDto dto = toResultDto(closed);
+            dto = toResultDto(closed);
             applyResults(dto, mainResult(closed).orElse(null), rifResult(closed).orElse(null));
-            return dto;
+        } else {
+            dto = withBeneficiaryLock(request.getBeneficiaryId(),
+                    () -> submitManualResultLocked(request, actingUserName));
+            // Only a submitted result resolves a retest; closing an order without one leaves it pending.
+            markRetestsSubmitted(request.getBeneficiaryId(), orderType.name(), actingUserName);
         }
+        return dto;
+    }
 
-        return withBeneficiaryLock(request.getBeneficiaryId(),
-                () -> submitManualResultLocked(request, actingUserName));
+    // A result was submitted for this beneficiary: a Clinical Specialist retest of it (if any) is done on
+    // the camp, so it leaves the retest list and the changes feed tells the app to delete it. Never throws —
+    // the submitted result is already saved and must not be undone by this.
+    private void markRetestsSubmitted(Long beneficiaryId, String orderType, String actingUserName) {
+        try {
+            List<Long> marked = retestRequestService.markSubmitted(beneficiaryId, orderType, actingUserName);
+            if (!marked.isEmpty()) {
+                logger.info("Retest(s) {} marked submitted: beneficiaryId={}, orderType={}", marked, beneficiaryId,
+                        orderType);
+            }
+        } catch (Exception e) {
+            logger.error("Could not mark retest submitted for beneficiaryId={}, orderType={}: {}", beneficiaryId,
+                    orderType, e.getMessage(), e);
+        }
     }
 
     private DiagnosticOrderResultDto submitManualResultLocked(ManualDiagnosticResultRequestDto request,

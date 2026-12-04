@@ -7,9 +7,12 @@ import com.iemr.flw.dto.DiagnosticOrderRequestDto;
 import com.iemr.flw.dto.DiagnosticOrderResultDto;
 import com.iemr.flw.dto.DiagnosticOrderStatusSummaryDto;
 import com.iemr.flw.dto.ManualDiagnosticResultRequestDto;
+import com.iemr.flw.dto.RetestListRequestDto;
+import com.iemr.flw.dto.RetestListResponseDto;
 import com.iemr.flw.dto.VendorHealthDto;
 import com.iemr.flw.masterEnum.DiagnosticOrderType;
 import com.iemr.flw.service.DiagnosticOrderService;
+import com.iemr.flw.service.RetestRequestService;
 import com.iemr.flw.utils.ApiResponse;
 import com.iemr.flw.utils.response.OutputResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,9 +33,12 @@ public class DiagnosticOrderController {
     private final Logger logger = LoggerFactory.getLogger(DiagnosticOrderController.class);
 
     private final DiagnosticOrderService diagnosticOrderService;
+    private final RetestRequestService retestRequestService;
 
-    public DiagnosticOrderController(DiagnosticOrderService diagnosticOrderService) {
+    public DiagnosticOrderController(DiagnosticOrderService diagnosticOrderService,
+            RetestRequestService retestRequestService) {
         this.diagnosticOrderService = diagnosticOrderService;
+        this.retestRequestService = retestRequestService;
     }
 
     @PostMapping("/order/push")
@@ -171,6 +177,26 @@ public class DiagnosticOrderController {
         DiagnosticOrderStatusSummaryDto result =
                 diagnosticOrderService.getOrderStatusSummary(orderType.name(), villageId, providerServiceMapId);
         return ResponseEntity.ok(new ApiResponse(true, "Diagnostic order status summary fetched successfully", result));
+    }
+
+    @PostMapping("/retest/getRetestList")
+    @Operation(summary = "One page of the beneficiaries the Clinical Specialist doctor asked this camp to retest "
+            + "(X-ray / NAAT) that have no order of that test placed since the request, oldest request first. "
+            + "Ordering through /order/push drops the beneficiary from this list. Body: vanId, providerServiceMapId, "
+            + "villageId (at least one required; providerServiceMapId + villageId lists the whole village), limit "
+            + "(records per page, default 20, max 100), offset (records to skip) or pageNo (from 0; offset = "
+            + "pageNo * limit when offset is not sent).")
+    public ResponseEntity<ApiResponse> getRetestList(@RequestBody RetestListRequestDto request) {
+        try {
+            RetestListResponseDto page = retestRequestService.getRetestList(request);
+            return ResponseEntity.ok(new ApiResponse(true, "Retest list fetched successfully", page));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(new ApiResponse(false, e.getMessage(), null));
+        } catch (Exception e) {
+            logger.error("Error in getRetestList: {}", e.getMessage(), e);
+            return ResponseEntity.internalServerError()
+                    .body(new ApiResponse(false, "Error fetching retest list: " + e.getMessage(), null));
+        }
     }
 
     @GetMapping("/vendor/health")

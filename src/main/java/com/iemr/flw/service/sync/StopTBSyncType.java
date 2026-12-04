@@ -1,5 +1,8 @@
 package com.iemr.flw.service.sync;
 
+import com.iemr.flw.service.ClinicalAssessmentCaseService;
+import com.iemr.flw.service.RetestRequestService;
+
 import java.util.List;
 
 /**
@@ -78,7 +81,26 @@ public enum StopTBSyncType {
     DIAGNOSTIC_ORDER("diagnosticOrder", "diagnostic_order",
             "SELECT o.id FROM db_iemr.tb_diagnostic_order o WHERE o.deleted = 0 "
                     + "AND o.beneficiary_id IN (" + Scope.BEN_ID_NOT_DELETED + ") AND o.id > :after ORDER BY o.id LIMIT :limit",
-            List.of("db_iemr.tb_diagnostic_order", "db_iemr.tb_diagnostic_result"));
+            List.of("db_iemr.tb_diagnostic_order", "db_iemr.tb_diagnostic_result")),
+
+    /**
+     * Pending retests (X-ray / NAAT) the Clinical Specialist asked for: the rows of
+     * /diagnostic/retest/getRetestList, keyed by the camp's RetestRequestID. Not driven by the change
+     * log (no triggers on its tables): deltas are found by last-modified time, see
+     * StopTBSyncServiceImpl#timeBasedChanges. Scope is the request's service line and the beneficiary's
+     * current village, like getRetestList. Opt-in: only sent when "cxrAssessment" is in the request's types.
+     */
+    CXR("cxrAssessment", "cxr_assessment", RetestRequestService.SYNC_SNAPSHOT_KEY_SQL,
+            RetestRequestService.SYNC_KEYS_FOR_BENEFICIARIES_SQL, List.of()),
+
+    /**
+     * Beneficiaries with a Clinical Specialist case the doctor has assessed: the entries of
+     * /clinicalAssessment/getAssessedCases. Key is the beneficiary ID; data is {"beneficiaryId": <id>}. Like CXR: no
+     * change log, deltas by last-modified time; scope is the case's service line and the beneficiary's
+     * current village. Opt-in: only sent when "clinicalAssessment" is in the request's types.
+     */
+    CLINICAL_ASSESSMENT("clinicalAssessment", "clinical_assessment", ClinicalAssessmentCaseService.SYNC_SNAPSHOT_KEY_SQL,
+            ClinicalAssessmentCaseService.SYNC_KEYS_FOR_BENEFICIARIES_SQL, List.of());
 
     /** Beneficiaries in the requested villages, the same way today's getAll endpoints scope. */
     static final class Scope {
@@ -115,6 +137,24 @@ public enum StopTBSyncType {
                 .replace(Scope.REG, Scope.REG_FOR_BENS)
                 .replaceAll(" AND \\S+ > :after ORDER BY \\S+ LIMIT :limit$", "");
         this.sourceTables = sourceTables;
+    }
+
+    StopTBSyncType(String apiName, String logEntity, String snapshotKeySql, String keysForBeneficiariesSql,
+                   List<String> sourceTables) {
+        this.apiName = apiName;
+        this.logEntity = logEntity;
+        this.snapshotKeySql = snapshotKeySql;
+        this.keysForBeneficiariesSql = keysForBeneficiariesSql;
+        this.sourceTables = sourceTables;
+    }
+
+    /**
+     * Types outside the change log (no source tables with triggers): their deltas are found by
+     * last-modified time. They are also opt-in: sent only when asked for by name, so a request without
+     * types gets every other type.
+     */
+    public boolean optIn() {
+        return sourceTables.isEmpty();
     }
 
     /** The "type" field of an item in the feed. */
