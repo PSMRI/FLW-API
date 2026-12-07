@@ -758,7 +758,6 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
         String roleName = userService.getUserDetail(supervisorId).getRoleName();
 
         LocalDate currentMonthStartDate = LocalDate.of(year, month, 1);
-        LocalDate currentMonthendLocalDate = currentMonthStartDate.plusMonths(1);
 
         LocalDate dueDate = LocalDate.of(year, month, 1)
                 .plusMonths(1)
