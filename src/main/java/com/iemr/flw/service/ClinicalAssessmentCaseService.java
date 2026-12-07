@@ -98,9 +98,14 @@ public class ClinicalAssessmentCaseService {
             + "             AND (r.LastModDate >= :since OR r.CreatedDate >= :since))) "
             + "AND " + BEN_ID + " > :after ORDER BY ben LIMIT :limit";
 
-    /** Which of these beneficiary IDs still have an assessed case. Parameter: :ids. */
+    /**
+     * Which of these beneficiary IDs still have an assessed case in the sync scope (the snapshot's scope), so
+     * an assessed case of another service line or village never keeps a beneficiary listed here.
+     * Parameters: :ids, :psm, :villages.
+     */
     private static final String SYNC_ASSESSED_BENS_SQL = "SELECT DISTINCT " + BEN_ID + " " + CASE_FROM
-            + "WHERE " + ASSESSED + "AND (c.BeneficiaryID IN (:ids) OR m.BeneficiaryID IN (:ids))";
+            + "WHERE " + ASSESSED + "AND " + SYNC_SCOPE
+            + "AND (c.BeneficiaryID IN (:ids) OR m.BeneficiaryID IN (:ids))";
 
     @PersistenceContext(unitName = "db_iemr")
     private EntityManager em;
@@ -146,13 +151,20 @@ public class ClinicalAssessmentCaseService {
         return keys;
     }
 
-    /** Those of these beneficiary IDs that still have an assessed case (as listed by getAssessedCases). */
+    /**
+     * Those of these beneficiary IDs that still have an assessed case (as listed by getAssessedCases) inside
+     * the sync scope: the case's service line psm and the beneficiary's current village in villages.
+     */
     @Transactional(readOnly = true)
     @SuppressWarnings("unchecked")
-    public Set<Long> assessedBeneficiaryIds(List<Long> ids) {
+    public Set<Long> assessedBeneficiaryIds(Integer psm, List<Integer> villages, List<Long> ids) {
         Set<Long> out = new LinkedHashSet<>();
         if (ids == null || ids.isEmpty()) return out;
-        List<Object> rows = em.createNativeQuery(SYNC_ASSESSED_BENS_SQL).setParameter("ids", ids).getResultList();
+        List<Object> rows = em.createNativeQuery(SYNC_ASSESSED_BENS_SQL)
+                .setParameter("ids", ids)
+                .setParameter("psm", psm)
+                .setParameter("villages", villages)
+                .getResultList();
         for (Object r : rows) {
             if (r != null && ids.contains(((Number) r).longValue())) out.add(((Number) r).longValue());
         }

@@ -47,6 +47,9 @@ class StopTBSyncPagingTest {
     @InjectMocks StopTBSyncServiceImpl service;
 
     private final List<Long> sinceSeen = new ArrayList<>();
+    /** Change-log rows the next delta reads (entity, row_pk, seq, op, scoped); none by default. */
+    private final List<Object[]> logRows = new ArrayList<>();
+    private final Map<String, Object> logParams = new HashMap<>();
 
     @BeforeEach
     void setUp() {
@@ -70,8 +73,8 @@ class StopTBSyncPagingTest {
             for (Long k : (List<Long>) inv.getArgument(0)) m.put(k, k + 1000);
             return m;
         });
-        when(clinicalAssessmentCaseService.assessedBeneficiaryIds(anyList()))
-                .thenAnswer(inv -> new LinkedHashSet<>((List<Long>) inv.getArgument(0)));
+        when(clinicalAssessmentCaseService.assessedBeneficiaryIds(eq(PSM), anyList(), anyList()))
+                .thenAnswer(inv -> new LinkedHashSet<>((List<Long>) inv.getArgument(2)));
     }
 
     @Test
@@ -170,6 +173,22 @@ class StopTBSyncPagingTest {
         assertTrue(delta.issuedAt() >= before, "old token: issued when the snapshot finishes, as before");
     }
 
+    @Test
+    void beneficiaryEnteringTheVillagesBringsItsRetestsAndCasesWithoutBeneficiaryRequested() {
+        SyncToken base = finishedSnapshotToken();
+        String token = SyncToken.delta("srv-1", 100, nowSec(), base.typesMask(), base.scopeHash()).encode();
+        // reg 5001 came into scope (op 'S'); nothing of its retests / cases changed by time
+        logRows.add(new Object[]{"beneficiary", 5001L, 150L, "S", 1});
+        when(retestRequestService.changedKeysSince(eq(PSM), anyList(), anyLong(), anyLong(), anyInt())).thenReturn(new ArrayList<>());
+        when(clinicalAssessmentCaseService.changedKeysSince(eq(PSM), anyList(), anyLong(), anyLong(), anyInt())).thenReturn(new ArrayList<>());
+
+        Map<String, Object> out = call(token, 500);
+
+        assertEquals(1, logParams.get("scopeEntryOnly"), "beneficiary 'S' lines read for the opt-in types");
+        assertEquals(Set.of("cxrAssessment:upsert:3", "clinicalAssessment:upsert:104"), keysOf(items(out)),
+                "the entering beneficiary's pending retest and assessed case; no beneficiary record itself");
+    }
+
     // ── helpers ──
 
     private SyncToken finishedSnapshotToken() {
@@ -194,6 +213,21 @@ class StopTBSyncPagingTest {
             params.put(inv.getArgument(0), inv.getArgument(1));
             return q;
         });
+        if (sql.contains("t_sync_change_log l JOIN")) {
+            when(q.getResultList()).thenAnswer(inv -> {
+                logParams.putAll(params);
+                return new ArrayList<>(logRows);
+            });
+            return q;
+        }
+        if (sql.equals(RetestRequestService.SYNC_KEYS_FOR_BENEFICIARIES_SQL)) {
+            when(q.getResultList()).thenReturn(new ArrayList<>(List.of(3L)));
+            return q;
+        }
+        if (sql.equals(ClinicalAssessmentCaseService.SYNC_KEYS_FOR_BENEFICIARIES_SQL)) {
+            when(q.getResultList()).thenReturn(new ArrayList<>(List.of(104L)));
+            return q;
+        }
         if (sql.contains("server_uuid")) when(q.getSingleResult()).thenReturn("srv-1");
         else if (sql.contains("MAX(seq)")) when(q.getSingleResult()).thenReturn(100L);
         when(q.getResultList()).thenAnswer(inv -> {

@@ -155,7 +155,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             int want = pageSize - items.size();
             if (type == StopTBSyncType.BENEFICIARY) want = Math.min(want, MAX_BENEFICIARIES_PER_PAGE);
             List<Long> keys = snapshotKeys(type, scope, after, want);
-            Map<Long, String> records = build(type, keys, authorisation);
+            Map<Long, String> records = build(type, keys, scope, authorisation);
             for (Long key : keys) {
                 String data = records.get(key);
                 if (data != null) items.add(item(type, "upsert", key, at.seq(), data));
@@ -201,13 +201,19 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
                                           String authorisation, long watermark) {
         long from = at.seq();
         long safe = Math.max(safePoint(), from);
+        // The opt-in types (cxrAssessment, clinicalAssessment) are not in the change log, so a beneficiary
+        // entering the villages changes none of their rows. Their scope entry is read from the beneficiary's
+        // 'S' lines; when beneficiary itself was not requested, only those lines are read, for that alone.
+        boolean beneficiaryRequested = scope.types.contains(StopTBSyncType.BENEFICIARY);
+        boolean scopeEntryOnly = !beneficiaryRequested && scope.types.stream().anyMatch(StopTBSyncType::optIn);
         // One row per record: its latest line in range, and that line's op. Deduplicates a record
         // changed many times since the token.
         List<Object[]> rows = em.createNativeQuery(
                         "SELECT l.entity, l.row_pk, l.seq, l.op, g.scoped FROM db_iemr.t_sync_change_log l JOIN ("
                                 + "  SELECT c.entity, c.row_pk, MAX(c.seq) AS last_seq, MAX(c.op = 'S') AS scoped "
                                 + "  FROM db_iemr.t_sync_change_log c "
-                                + "  WHERE c.seq > :from AND c.seq <= :safe AND c.entity IN (:entities) AND ("
+                                + "  WHERE c.seq > :from AND c.seq <= :safe "
+                                + "  AND (c.entity IN (:entities) OR (:scopeEntryOnly = 1 AND c.entity = :benEntity AND c.op = 'S')) AND ("
                                 + "    (c.ben_reg_id IS NOT NULL AND EXISTS (SELECT 1 FROM db_iemr.i_ben_flow_outreach f "
                                 + "      WHERE f.beneficiary_reg_id = c.ben_reg_id AND f.providerServiceMapID = :psm AND f.villageID IN (:villages)))"
                                 + "    OR (c.beneficiary_id IS NOT NULL AND EXISTS (SELECT 1 FROM db_iemr.i_ben_flow_outreach f "
@@ -217,6 +223,8 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
                 .setParameter("from", from)
                 .setParameter("safe", safe)
                 .setParameter("entities", scope.logEntities())
+                .setParameter("scopeEntryOnly", scopeEntryOnly ? 1 : 0)
+                .setParameter("benEntity", StopTBSyncType.BENEFICIARY.logEntity())
                 .setParameter("psm", scope.psm)
                 .setParameter("villages", scope.villages)
                 .setParameter("limit", pageSize)
@@ -239,10 +247,11 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         Map<StopTBSyncType, List<Long>> keysByType = new EnumMap<>(StopTBSyncType.class);
         for (Object[] r : rows) {
             StopTBSyncType type = StopTBSyncType.fromLogEntity((String) r[0]);
-            if (type != null) keysByType.computeIfAbsent(type, t -> new ArrayList<>()).add(((Number) r[1]).longValue());
+            // A line read only for scope entry (beneficiary not requested) is never sent itself.
+            if (type != null && scope.types.contains(type)) keysByType.computeIfAbsent(type, t -> new ArrayList<>()).add(((Number) r[1]).longValue());
         }
         Map<StopTBSyncType, Map<Long, String>> built = new EnumMap<>(StopTBSyncType.class);
-        keysByType.forEach((type, keys) -> built.put(type, build(type, keys, authorisation)));
+        keysByType.forEach((type, keys) -> built.put(type, build(type, keys, scope, authorisation)));
 
         List<Map<String, Object>> items = new ArrayList<>();
         // Beneficiaries that came into scope (op 'S': new flow row, or a village / service change):
@@ -260,7 +269,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         for (Object[] r : rows) {
             lastSeq = ((Number) r[2]).longValue();
             StopTBSyncType type = StopTBSyncType.fromLogEntity((String) r[0]);
-            if (type == null) continue;
+            if (type == null || !scope.types.contains(type)) continue;
             long key = ((Number) r[1]).longValue();
             String data = built.get(type).get(key);
             String op = r[3] == null ? "U" : r[3].toString();
@@ -278,11 +287,13 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             long version = scopedSeq.values().stream().mapToLong(Long::longValue).max().orElse(lastSeq);
             for (StopTBSyncType type : scope.types) {
                 if (type == StopTBSyncType.BENEFICIARY) continue;
+                // Beneficiary not requested: entry lines were read only for the opt-in types.
+                if (!beneficiaryRequested && !type.optIn()) continue;
                 List<Long> keys = keysForBeneficiaries(type, scope, scopedRegIds);
                 List<Long> alreadySent = keysByType.getOrDefault(type, List.of());
                 keys.removeAll(alreadySent);
                 if (keys.isEmpty()) continue;
-                Map<Long, String> records = build(type, keys, authorisation);
+                Map<Long, String> records = build(type, keys, scope, authorisation);
                 for (Long key : keys) {
                     String data = records.get(key);
                     if (data != null) items.add(item(type, "upsert", key, version, data));
@@ -343,7 +354,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             }
             if (remaining == 0) break;
             List<Long> keys = changedKeysSince(type, scope, since, after, remaining);
-            out.items.addAll(timeBasedItems(type, keys, version, authorisation));
+            out.items.addAll(timeBasedItems(type, scope, keys, version, authorisation));
             if (keys.size() < remaining) {
                 typeIndex++;
                 after = 0;
@@ -369,11 +380,11 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         }
     }
 
-    private List<Map<String, Object>> timeBasedItems(StopTBSyncType type, List<Long> keys, long version,
+    private List<Map<String, Object>> timeBasedItems(StopTBSyncType type, Scope scope, List<Long> keys, long version,
                                                      String authorisation) {
         List<Map<String, Object>> items = new ArrayList<>();
         if (keys.isEmpty()) return items;
-        Map<Long, String> records = build(type, keys, authorisation);
+        Map<Long, String> records = build(type, keys, scope, authorisation);
         // A deleted retest carries its retestRequestId (the ID in the upsert's data), so the app can drop it
         // by the same ID it stored: {"type":"cxrAssessment","op":"delete","key":..,"data":{"retestRequestId":..}}
         Map<Long, Long> retestIds = type == StopTBSyncType.CXR
@@ -403,7 +414,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
 
     // ── Records, in the same JSON each type's existing endpoint returns ───────
 
-    private Map<Long, String> build(StopTBSyncType type, List<Long> keys, String authorisation) {
+    private Map<Long, String> build(StopTBSyncType type, List<Long> keys, Scope scope, String authorisation) {
         Map<Long, String> out = new HashMap<>();
         if (keys.isEmpty()) return out;
         try {
@@ -446,9 +457,10 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
                     }
                     return out;
                 case CLINICAL_ASSESSMENT:
-                    // {"beneficiaryId": <id>} while the beneficiary still has an assessed case
-                    // (the ID is an entry of /clinicalAssessment/getAssessedCases).
-                    for (Long benId : clinicalAssessmentCaseService.assessedBeneficiaryIds(keys)) {
+                    // {"beneficiaryId": <id>} while the beneficiary still has an assessed case in this
+                    // scope (the ID is an entry of /clinicalAssessment/getAssessedCases).
+                    for (Long benId : clinicalAssessmentCaseService.assessedBeneficiaryIds(scope.psm, scope.villages,
+                            keys)) {
                         out.put(benId, "{\"beneficiaryId\":" + benId + "}");
                     }
                     return out;

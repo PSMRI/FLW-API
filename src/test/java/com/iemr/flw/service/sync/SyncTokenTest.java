@@ -75,6 +75,8 @@ class SyncTokenTest {
         assertNull(SyncToken.parse("q." + UUID + ".1.1"));
         assertNull(SyncToken.parse("d." + UUID + ".1.1.1.1.10.5.0"));   // a time-based cursor needs a window end
         assertNull(SyncToken.parse("d." + UUID + ".1.1.1.1.10.5"));
+        assertNull(SyncToken.parse("d." + UUID + ".1.1.1.1.-1.5.100"));  // negative time-based type index
+        assertNull(SyncToken.parse("s." + UUID + ".1.-1.0.1.1.100"));     // negative snapshot type index
     }
 
     @Test

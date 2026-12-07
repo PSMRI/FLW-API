@@ -84,12 +84,16 @@ public final class SyncToken {
             }
             if (p.length == 9 && "d".equals(p[0]) && !p[1].isEmpty()) {
                 long windowEnd = Long.parseLong(p[8]);
-                if (windowEnd <= 0) return null;
+                int timeTypeIndex = Integer.parseInt(p[6]);
+                // A negative type index would be read as an array index; such a token is unreadable.
+                if (windowEnd <= 0 || timeTypeIndex < 0) return null;
                 return delta(p[1], Long.parseLong(p[2]), Long.parseLong(p[3]), Long.parseLong(p[4]),
-                        Long.parseLong(p[5]), Integer.parseInt(p[6]), Long.parseLong(p[7]), windowEnd);
+                        Long.parseLong(p[5]), timeTypeIndex, Long.parseLong(p[7]), windowEnd);
             }
             if ((p.length == 7 || p.length == 8) && "s".equals(p[0]) && !p[1].isEmpty()) {
-                return snapshot(p[1], Long.parseLong(p[2]), Integer.parseInt(p[3]), Long.parseLong(p[4]),
+                int typeIndex = Integer.parseInt(p[3]);
+                if (typeIndex < 0) return null;
+                return snapshot(p[1], Long.parseLong(p[2]), typeIndex, Long.parseLong(p[4]),
                         Long.parseLong(p[5]), Long.parseLong(p[6]), p.length == 8 ? Long.parseLong(p[7]) : 0);
             }
         } catch (NumberFormatException e) {

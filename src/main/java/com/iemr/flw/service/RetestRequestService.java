@@ -38,9 +38,11 @@ public class RetestRequestService {
 
     private static final String SELECT_COLUMNS = "SELECT " + COLUMNS;
 
+    // The case is joined deleted or not: a retest of a deleted case is not pending (PENDING), but the
+    // changes feed must still find it (SYNC_CHANGED_KEYS_SQL) to send its delete.
     private static final String FROM_JOINS =
             "FROM db_iemr.t_clinical_assessment_retest_request r "
-            + "JOIN db_iemr.t_clinical_assessment_case c ON c.CaseID = r.CaseID AND c.Deleted = false "
+            + "JOIN db_iemr.t_clinical_assessment_case c ON c.CaseID = r.CaseID "
             + "LEFT JOIN db_iemr.t_clinical_assessment a ON a.AssessmentID = r.AssessmentID "
             + "LEFT JOIN db_identity.m_beneficiaryregidmapping m ON m.BenRegId = r.BenRegID "
             + "LEFT JOIN db_identity.i_beneficiarymapping bm ON bm.BenMapId = ("
@@ -63,12 +65,12 @@ public class RetestRequestService {
             + "WHERE ra.RetestRequestID = " + RETEST_ID + " ";
 
     /**
-     * The request still needs the test: open and not yet submitted on the camp (manualResult for its
-     * beneficiary and test). Placing an order (/order/push, when the user picks the card) does not take it
-     * off the list; only submitting the result does.
+     * The request still needs the test: open, its case not deleted, and not yet submitted on the camp
+     * (manualResult for its beneficiary and test). Placing an order (/order/push, when the user picks the
+     * card) does not take it off the list; only submitting the result does.
      */
     private static final String PENDING =
-            "r.Status = 'REQUESTED' AND r.Deleted = false "
+            "r.Status = 'REQUESTED' AND r.Deleted = false AND c.Deleted = false "
             + "AND NOT EXISTS (" + ACTION_OF_REQUEST + ") ";
 
     private static final String FROM_WHERE = FROM_JOINS
@@ -94,27 +96,32 @@ public class RetestRequestService {
 
     /**
      * Requests in scope that may have joined or left the list since :since: the request row changed
-     * (arrived, cancelled, deleted, status moved on) or it was submitted on the camp. Any status, so ones that are no longer pending are found too.
+     * (arrived, cancelled, deleted, status moved on), its case changed (e.g. was deleted, which drops all
+     * its retests) or it was submitted on the camp. Any status, so ones that are no longer pending are
+     * found too.
      */
     private static final String SYNC_CHANGED_KEYS_SQL = "SELECT r.RetestRequestID " + FROM_JOINS
             + "WHERE " + SYNC_SCOPE
-            + "AND (r.LastModDate >= :since OR r.CreatedDate >= :since "
+            + "AND (r.LastModDate >= :since OR r.CreatedDate >= :since OR c.LastModDate >= :since "
             + "  OR EXISTS (" + ACTION_OF_REQUEST + " AND ra.ActedAt >= :since)) "
             + "AND r.RetestRequestID > :after ORDER BY r.RetestRequestID LIMIT :limit";
 
     /**
-     * Open retests of a beneficiary for one test not yet marked, to mark when a result is submitted for it.
-     * Every REQUESTED one is marked, also when an order placed after the request already took it off the
-     * list, so each submit is recorded and the retest stays off whatever later happens to that order.
-     * Parameters: :beneficiaryId, :testType. Returns camp RetestRequestID, central ID, BeneficiaryID.
+     * Pending retests of a beneficiary for one test, to mark when a result is submitted for it. Only rows
+     * already on the camp when the result was saved (RetestRequestID up to :upToKey, read before the
+     * save): a request down-synced while the result was being saved is for a later test and stays listed.
+     * Parameters: :beneficiaryId, :testType, :upToKey. Returns camp RetestRequestID, central ID, BeneficiaryID.
      */
     private static final String UNMARKED_FOR_BENEFICIARY_TEST_SQL =
             "SELECT r.RetestRequestID, " + RETEST_ID + ", COALESCE(c.BeneficiaryID, m.BeneficiaryID) "
             + FROM_JOINS
-            + "WHERE r.Status = 'REQUESTED' AND r.Deleted = false "
-            + "  AND NOT EXISTS (" + ACTION_OF_REQUEST + ") "
+            + "WHERE " + PENDING
             + "  AND COALESCE(c.BeneficiaryID, m.BeneficiaryID) = :beneficiaryId "
-            + "  AND r.TestType = :testType";
+            + "  AND r.TestType = :testType "
+            + "  AND r.RetestRequestID <= :upToKey";
+
+    private static final String LATEST_KEY_SQL =
+            "SELECT COALESCE(MAX(RetestRequestID), 0) FROM db_iemr.t_clinical_assessment_retest_request";
 
     private static final String INSERT_ACTION_SQL =
             "INSERT IGNORE INTO db_iemr.t_clinical_assessment_retest_action "
@@ -218,20 +225,32 @@ public class RetestRequestService {
     }
 
     /**
-     * Marks the beneficiary's open (REQUESTED, not yet marked) retests of the test behind orderType as submitted
-     * on the camp, so they leave the retest list and the changes feed sends them as deletes. Called when a
-     * result is submitted (manualResult). An orderType that is not a retest test (e.g. MDR_RIF), or a
-     * beneficiary with no open retest of it, marks nothing. Returns the central IDs (retestRequestId) marked.
+     * The highest camp RetestRequestID now. Read before a result is saved and passed to markSubmitted, so
+     * only requests already on the camp then are marked: the down-sync that writes requests does not take
+     * the beneficiary lock, and a request it inserts later gets a higher ID.
+     */
+    @Transactional(readOnly = true)
+    public long latestRequestKey() {
+        return ((Number) em.createNativeQuery(LATEST_KEY_SQL).getSingleResult()).longValue();
+    }
+
+    /**
+     * Marks the beneficiary's pending retests of the test behind orderType (RetestRequestID up to upToKey,
+     * from latestRequestKey) as submitted on the camp, so they leave the retest list and the changes feed
+     * sends them as deletes. Called when a result is submitted (manualResult). An orderType that is not a
+     * retest test (e.g. MDR_RIF), or a beneficiary with no pending retest of it, marks nothing. All or
+     * nothing: a failure marks none, and calling again marks them. Returns the central IDs (retestRequestId) marked.
      */
     @Transactional
     @SuppressWarnings("unchecked")
-    public List<Long> markSubmitted(Long beneficiaryId, String orderType, String actedBy) {
+    public List<Long> markSubmitted(Long beneficiaryId, String orderType, String actedBy, long upToKey) {
         String testType = testTypeFor(orderType);
         List<Long> marked = new ArrayList<>();
         if (beneficiaryId == null || testType == null) return marked;
         List<Object[]> rows = em.createNativeQuery(UNMARKED_FOR_BENEFICIARY_TEST_SQL)
                 .setParameter("beneficiaryId", beneficiaryId)
                 .setParameter("testType", testType)
+                .setParameter("upToKey", upToKey)
                 .getResultList();
         // Same clock as the feed's :since (the application's), not the database server's.
         Timestamp now = new Timestamp(System.currentTimeMillis());

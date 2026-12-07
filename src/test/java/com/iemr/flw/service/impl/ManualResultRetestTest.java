@@ -57,7 +57,7 @@ class ManualResultRetestTest {
         when(diagnosticOrderRepo.save(any())).thenAnswer(i -> i.getArgument(0));
         when(diagnosticOrderRepo.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
         when(diagnosticOrderRepo.saveWithVanSerialNo(any())).thenAnswer(i -> i.getArgument(0));
-        when(retestRequestService.markSubmitted(anyLong(), anyString(), anyString())).thenReturn(List.of(9L));
+        when(retestRequestService.markSubmitted(anyLong(), anyString(), anyString(), anyLong())).thenReturn(List.of(9L));
     }
 
     @Test
@@ -69,7 +69,7 @@ class ManualResultRetestTest {
         r.setReasonToCloseXray("Patient refused");
 
         assertNotNull(service.submitManualResult(r, "jwt"));
-        verify(retestRequestService, never()).markSubmitted(anyLong(), anyString(), anyString());
+        verify(retestRequestService, never()).markSubmitted(anyLong(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -81,7 +81,125 @@ class ManualResultRetestTest {
         r.setResultSummary("NORMAL");
 
         assertNotNull(service.submitManualResult(r, "jwt"));
-        verify(retestRequestService).markSubmitted(55L, "XRAY_CHEST", "nurse1");
+        verify(retestRequestService).markSubmitted(55L, "XRAY_CHEST", "nurse1", 0L);
+    }
+
+    @Test
+    void retestsAreMarkedOnlyUpToTheKeyReadBeforeTheSave() throws Exception {
+        stubOrder("PENDING");
+        when(retestRequestService.latestRequestKey()).thenReturn(41L);
+        ManualDiagnosticResultRequestDto r = new ManualDiagnosticResultRequestDto();
+        r.setBeneficiaryId(55L);
+        r.setOrderType("XRAY_CHEST");
+        r.setResultSummary("NORMAL");
+
+        service.submitManualResult(r, "jwt");
+        org.mockito.InOrder inOrder = inOrder(retestRequestService, diagnosticOrderRepo);
+        inOrder.verify(retestRequestService).latestRequestKey();
+        inOrder.verify(diagnosticOrderRepo).save(any());
+        inOrder.verify(retestRequestService).markSubmitted(55L, "XRAY_CHEST", "nurse1", 41L);
+    }
+
+    @Test
+    void failedRetestMarkingFailsTheCallAndTheSameResultAgainFinishesIt() throws Exception {
+        stubOrder("PENDING");
+        when(retestRequestService.markSubmitted(anyLong(), anyString(), anyString(), anyLong()))
+                .thenThrow(new RuntimeException("deadlock"));
+        ManualDiagnosticResultRequestDto r = new ManualDiagnosticResultRequestDto();
+        r.setBeneficiaryId(55L);
+        r.setOrderType("XRAY_CHEST");
+        r.setResultSummary("NORMAL");
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> service.submitManualResult(r, "jwt"));
+        assertTrue(e.getMessage().contains("result was saved"));
+
+        // Retry: the order is COMPLETED now, with that manual result saved a moment ago.
+        DiagnosticOrder completed = order("COMPLETED");
+        completed.setExternalOrderId("ext-1");
+        completed.setManuallyEnteredBy("nurse1");
+        when(diagnosticOrderRepo.findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(eq(55L), anyString()))
+                .thenReturn(Optional.of(completed));
+        when(diagnosticResultRepo.findByExternalOrderIdAndResultTypeAndDeletedFalse("ext-1", "XRAY_CHEST"))
+                .thenReturn(Optional.of(result("NORMAL", 60_000)));
+        reset(retestRequestService);
+        when(retestRequestService.markSubmitted(anyLong(), anyString(), anyString(), anyLong())).thenReturn(List.of(9L));
+        clearInvocations(diagnosticOrderRepo);
+
+        assertNotNull(service.submitManualResult(r, "jwt"));
+        verify(diagnosticOrderRepo, never()).save(any());
+        verify(retestRequestService).markSubmitted(eq(55L), eq("XRAY_CHEST"), eq("nurse1"), anyLong());
+    }
+
+    @Test
+    void aDifferentOrOldResultForACompletedOrderIsStillRejected() {
+        stubOrder("COMPLETED");
+        DiagnosticOrder completed = order("COMPLETED");
+        completed.setExternalOrderId("ext-1");
+        completed.setManuallyEnteredBy("nurse1");
+        when(diagnosticOrderRepo.findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(eq(55L), anyString()))
+                .thenReturn(Optional.of(completed));
+        ManualDiagnosticResultRequestDto r = new ManualDiagnosticResultRequestDto();
+        r.setBeneficiaryId(55L);
+        r.setOrderType("XRAY_CHEST");
+        r.setResultSummary("TB Presumptive");
+
+        when(diagnosticResultRepo.findByExternalOrderIdAndResultTypeAndDeletedFalse("ext-1", "XRAY_CHEST"))
+                .thenReturn(Optional.of(result("NORMAL", 60_000)));
+        assertThrows(IllegalStateException.class, () -> service.submitManualResult(r, "jwt"));
+
+        r.setResultSummary("NORMAL");
+        when(diagnosticResultRepo.findByExternalOrderIdAndResultTypeAndDeletedFalse("ext-1", "XRAY_CHEST"))
+                .thenReturn(Optional.of(result("NORMAL", 2 * 3600_000L)));
+        assertThrows(IllegalStateException.class, () -> service.submitManualResult(r, "jwt"));
+        verify(retestRequestService, never()).markSubmitted(anyLong(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void olderOrderDoesNotOverwriteTbSuspectedOnceANewerOrderHasAResult() throws Exception {
+        DiagnosticOrder older = order("COMPLETED");
+        older.setId(10L);
+        when(diagnosticOrderRepo.hasNewerOrderWithResult(55L, "XRAY_CHEST", 10L)).thenReturn(true);
+        java.lang.reflect.Method m = DiagnosticOrderServiceImpl.class.getDeclaredMethod("recordTbSuspectedResult",
+                DiagnosticOrder.class, com.iemr.flw.domain.iemr.DiagnosticResult.class, String.class, boolean.class);
+        m.setAccessible(true);
+        m.invoke(service, older, result("NORMAL", 0), null, false);
+        verify(tbSuspectedRepo, never()).save(any());
+
+        when(diagnosticOrderRepo.hasNewerOrderWithResult(55L, "XRAY_CHEST", 10L)).thenReturn(false);
+        m.invoke(service, older, result("NORMAL", 0), null, false);
+        verify(tbSuspectedRepo).save(any());
+    }
+
+    @Test
+    void automaticMtbFollowUpReusesACompletedOrderButAUserPushDoesNot() throws Exception {
+        DiagnosticOrder completedMtb = order("COMPLETED");
+        completedMtb.setOrderType("MTB");
+        completedMtb.setId(20L);
+        completedMtb.setVisitCode(0L); // the visit the mocked visit service returns
+        when(diagnosticOrderRepo.findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(55L, "MTB"))
+                .thenReturn(Optional.of(completedMtb));
+        when(diagnosticOrderRepo.saveWithVanSerialNo(any())).thenAnswer(i -> i.getArgument(0));
+        when(beneficiaryRepo.getRegIDFromBenId(55L)).thenReturn(5500L);
+        com.iemr.flw.dto.DiagnosticOrderRequestDto req = new com.iemr.flw.dto.DiagnosticOrderRequestDto();
+        req.setBeneficiaryId(55L);
+        req.setOrderType("MTB");
+        req.setPatient(new com.iemr.flw.dto.DiagnosticOrderRequestDto.PatientDto());
+        java.lang.reflect.Method m = DiagnosticOrderServiceImpl.class.getDeclaredMethod("createAndPushOrderLocked",
+                com.iemr.flw.dto.DiagnosticOrderRequestDto.class, String.class, boolean.class);
+        m.setAccessible(true);
+
+        assertSame(completedMtb, m.invoke(service, req, "SYSTEM", true));
+        verify(diagnosticOrderRepo, never()).saveWithVanSerialNo(any());
+
+        assertNotSame(completedMtb, m.invoke(service, req, "nurse1", false));
+        verify(diagnosticOrderRepo).saveWithVanSerialNo(any());
+    }
+
+    private static com.iemr.flw.domain.iemr.DiagnosticResult result(String summary, long ageMs) {
+        com.iemr.flw.domain.iemr.DiagnosticResult row = new com.iemr.flw.domain.iemr.DiagnosticResult();
+        row.setResultSummary(summary);
+        row.setResultType("XRAY_CHEST");
+        row.setLastModDate(new java.sql.Timestamp(System.currentTimeMillis() - ageMs));
+        return row;
     }
 
     @Test
@@ -92,6 +210,6 @@ class ManualResultRetestTest {
         r.setResultSummary("NORMAL");
         r.setReasonToCloseXray("Patient refused");
         assertThrows(IllegalArgumentException.class, () -> service.submitManualResult(r, "jwt"));
-        verify(retestRequestService, never()).markSubmitted(anyLong(), anyString(), anyString());
+        verify(retestRequestService, never()).markSubmitted(anyLong(), anyString(), anyString(), anyLong());
     }
 }
