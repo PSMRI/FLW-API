@@ -32,6 +32,7 @@ import com.iemr.flw.repo.iemr.TBSuspectedRepo;
 import com.iemr.flw.service.CampConfigService;
 import com.iemr.flw.service.DiagnosticDocumentService;
 import com.iemr.flw.service.DiagnosticOrderService;
+import com.iemr.flw.service.RetestRequestService;
 import com.iemr.flw.service.TBStopVisitService;
 import com.iemr.flw.utils.JwtUtil;
 import com.google.common.cache.CacheBuilder;
@@ -62,6 +63,16 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     private static final Set<String> BLOCKING_STATUSES = Set.of(
             DiagnosticOrderStatus.PENDING.name(),
             DiagnosticOrderStatus.COMPLETED.name(),
+            DiagnosticOrderStatus.MANUAL_ENTRY.name(),
+            DiagnosticOrderStatus.INVALID.name());
+
+    // Statuses of an earlier visit's order that stop /order/push from creating a new order (the existing
+    // one is returned instead). COMPLETED and FAILED do not block: a finished or failed test can be
+    // ordered again, e.g. a retest the Clinical Specialist asked for. BLOCKING_STATUSES (above) still
+    // guards the automatic orders: the retest after an invalid result and the MTB order after a TB
+    // Presumptive X-ray.
+    private static final Set<String> PUSH_BLOCKING_STATUSES = Set.of(
+            DiagnosticOrderStatus.PENDING.name(),
             DiagnosticOrderStatus.MANUAL_ENTRY.name(),
             DiagnosticOrderStatus.INVALID.name());
 
@@ -103,6 +114,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
     @Autowired
     private DiagnosticDocumentRepo diagnosticDocumentRepo;
+
+    @Autowired
+    private RetestRequestService retestRequestService;
 
     @Autowired
     private CampConfigService campConfigService;
@@ -212,6 +226,15 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     }
 
     private DiagnosticOrder createAndPushOrderLocked(DiagnosticOrderRequestDto request, String createdBy) throws Exception {
+        return createAndPushOrderLocked(request, createdBy, false);
+    }
+
+    // automaticFollowUp: the order is created by the server as a consequence of another result (the MTB
+    // order after a TB Presumptive X-ray), not asked for by a user. Such an order is never a repeat: an
+    // order of this type the beneficiary already has, COMPLETED included, is returned instead (dedup as
+    // before COMPLETED orders became re-orderable for Clinical Specialist retests).
+    private DiagnosticOrder createAndPushOrderLocked(DiagnosticOrderRequestDto request, String createdBy,
+                                                     boolean automaticFollowUp) throws Exception {
         Long beneficiaryId            = request.getBeneficiaryId();
         DiagnosticOrderType orderType = DiagnosticOrderType.fromCode(request.getOrderType());
         String orderEvent            = request.getOrderEvent();
@@ -253,18 +276,21 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
         if (existing.isPresent()) {
             String existingStatus = existing.get().getStatus();
+            boolean completed = DiagnosticOrderStatus.COMPLETED.name().equals(existingStatus);
             if (!DiagnosticOrderStatus.FAILED.name().equals(existingStatus)
-                    && !DiagnosticOrderStatus.CLOSED.name().equals(existingStatus)) {
-                // Still active or already resolved (PENDING/COMPLETED/legacy IN_PROGRESS/MANUAL_ENTRY)
-                // — returned as-is.
+                    && !DiagnosticOrderStatus.CLOSED.name().equals(existingStatus)
+                    && (!completed || automaticFollowUp)) {
+                // Still active (PENDING/legacy IN_PROGRESS/MANUAL_ENTRY/INVALID) — returned as-is. A
+                // COMPLETED one too for an automatic follow-up, which must not test the visit again.
                 return existing.get();
             }
-            // FAILED and CLOSED are never reused, even for the same visit — both stay as-is for
-            // history, and a fresh push always creates a brand new row instead of overwriting either.
+            // FAILED, CLOSED and (on a user push) COMPLETED are never reused, even for the same visit —
+            // all stay as-is for history, and a fresh push creates a brand new row instead of overwriting them.
         }
 
+        Set<String> blocking = automaticFollowUp ? BLOCKING_STATUSES : PUSH_BLOCKING_STATUSES;
         if (latestForType.isPresent()
-                && BLOCKING_STATUSES.contains(latestForType.get().getStatus())
+                && blocking.contains(latestForType.get().getStatus())
                 && !visitCode.equals(latestForType.get().getVisitCode())) {
             DiagnosticOrder blocker = latestForType.get();
             logger.info("Duplicate order push suppressed for beneficiaryId={}, orderType={}: unresolved order id={} "
@@ -273,7 +299,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             return blocker;
         }
 
-        // Neither FAILED nor CLOSED is ever reused above, so this is always a brand new row — a
+        // No FAILED, CLOSED or COMPLETED order is ever reused above, so this is always a brand new row — a
         // beneficiary's diagnostic order history is a sequence of rows, not one row overwritten in place.
         DiagnosticOrder order = new DiagnosticOrder();
         order.setVanID(vanID);
@@ -647,8 +673,18 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     // drugResistanceSummary is the MDR RIF result the vendor runs on the same MTB order when MTB is
     // positive; null when no RIF test ran (MTB negative, manual entry), so an earlier value is kept —
     // unless clearRif: this order's RIF result was invalidated, so the value it wrote is cleared.
+    // tb_suspected holds one result per test for the beneficiary: once a newer order of the same type has a
+    // result, an older order's result (e.g. the back-fill replacing its manual result with the vendor's, after
+    // a retest was ordered) is not written over it. The older order's own result rows are still saved.
     private void recordTbSuspectedResult(DiagnosticOrder order, DiagnosticResult result, String drugResistanceSummary,
                                          boolean clearRif) {
+        if (order.getId() != null && diagnosticOrderRepo.hasNewerOrderWithResult(order.getBeneficiaryId(),
+                order.getOrderType(), order.getId())) {
+            logger.info("Skipping tb_suspected write-back for orderId={} (beneficiaryId={}, orderType={}): a newer "
+                    + "order of this type already has a result", order.getId(), order.getBeneficiaryId(),
+                    order.getOrderType());
+            return;
+        }
         TBSuspected tbSuspected = findTbSuspected(order.getBeneficiaryId());
         if (tbSuspected == null) return;
         DiagnosticOrderType type = DiagnosticOrderType.fromCode(order.getOrderType());
@@ -1219,20 +1255,88 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
         String actingUserName = resolveActingUserName(jwtToken);
 
+        DiagnosticOrderResultDto dto;
         if (close != null) {
             DiagnosticOrder closed = closeOrderManually(request.getBeneficiaryId(), orderType, close, actingUserName);
-            DiagnosticOrderResultDto dto = toResultDto(closed);
+            dto = toResultDto(closed);
             applyResults(dto, mainResult(closed).orElse(null), rifResult(closed).orElse(null));
-            return dto;
+        } else {
+            long[] retestsUpTo = new long[1];
+            dto = withBeneficiaryLock(request.getBeneficiaryId(), () -> {
+                // Read before the result is saved: only retests already on the camp then are resolved by it.
+                retestsUpTo[0] = retestRequestService.latestRequestKey();
+                return submitManualResultLocked(request, actingUserName);
+            });
+            // Only a submitted result resolves a retest; closing an order without one leaves it pending.
+            markRetestsSubmitted(request.getBeneficiaryId(), orderType.name(), actingUserName, retestsUpTo[0]);
         }
+        return dto;
+    }
 
-        return withBeneficiaryLock(request.getBeneficiaryId(),
-                () -> submitManualResultLocked(request, actingUserName));
+    // A result was submitted for this beneficiary: a Clinical Specialist retest of it (if any) is done on
+    // the camp, so it leaves the retest list and the changes feed tells the app to delete it. The result is
+    // already saved and stays saved. If the marking fails the call fails, so the app sends the same result
+    // again: submitManualResultLocked accepts that repeat (repeatOfRecentManualResult) without saving
+    // anything, and the marking runs again (it marks all or nothing).
+    private void markRetestsSubmitted(Long beneficiaryId, String orderType, String actingUserName, long upToKey) {
+        try {
+            List<Long> marked = retestRequestService.markSubmitted(beneficiaryId, orderType, actingUserName, upToKey);
+            if (!marked.isEmpty()) {
+                logger.info("Retest(s) {} marked submitted: beneficiaryId={}, orderType={}", marked, beneficiaryId,
+                        orderType);
+            }
+        } catch (Exception e) {
+            logger.error("Could not mark retest submitted for beneficiaryId={}, orderType={}: {}", beneficiaryId,
+                    orderType, e.getMessage(), e);
+            throw new IllegalStateException("The result was saved, but the Clinical Specialist retest could not be "
+                    + "marked done (" + e.getMessage() + ") — send the same result again to finish", e);
+        }
+    }
+
+    // How long after a manual result is saved sending the same result again counts as a retry of that
+    // submission (see markRetestsSubmitted) rather than a second result for a finished order.
+    private static final long MANUAL_RESULT_RETRY_WINDOW_MS = 30 * 60 * 1000L;
+
+    // The request repeats the manual result this COMPLETED / CLOSED order got shortly before: the stored
+    // result, unchanged, else empty. Nothing is saved; a different or older result is still rejected.
+    private Optional<DiagnosticOrderResultDto> repeatOfRecentManualResult(DiagnosticOrder order,
+                                                                          ManualDiagnosticResultRequestDto request) {
+        if (order.getManuallyEnteredBy() == null) {
+            return Optional.empty();
+        }
+        String mtb = blankToNull(request.getResultSummary());
+        String rif = blankToNull(request.getMdrRifResult());
+        DiagnosticResult main = mainResult(order).orElse(null);
+        DiagnosticResult rifRow = rifResult(order).orElse(null);
+        if ((mtb == null && rif == null) || (mtb != null && !savedRecently(main, mtb))
+                || (rif != null && !savedRecently(rifRow, rif))) {
+            return Optional.empty();
+        }
+        logger.info("Same manual result sent again for orderId={} (beneficiaryId={}, orderType={}): returning the "
+                + "stored result", order.getId(), order.getBeneficiaryId(), order.getOrderType());
+        DiagnosticOrderResultDto dto = toResultDto(order);
+        applyResults(dto, main, rifRow);
+        return Optional.of(dto);
+    }
+
+    private static boolean savedRecently(DiagnosticResult row, String value) {
+        return row != null && row.getResultSummary() != null
+                && value.equalsIgnoreCase(row.getResultSummary().trim())
+                && row.getLastModDate() != null
+                && System.currentTimeMillis() - row.getLastModDate().getTime() <= MANUAL_RESULT_RETRY_WINDOW_MS;
     }
 
     private DiagnosticOrderResultDto submitManualResultLocked(ManualDiagnosticResultRequestDto request,
                                                               String actingUserName) throws Exception {
         DiagnosticOrder order = findLatestOrder(request.getBeneficiaryId(), request.getOrderType());
+        if (DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus())
+                || DiagnosticOrderStatus.CLOSED.name().equals(order.getStatus())) {
+            // A retry of the submission that just finished this order (its retest marking failed).
+            Optional<DiagnosticOrderResultDto> repeat = repeatOfRecentManualResult(order, request);
+            if (repeat.isPresent()) {
+                return repeat.get();
+            }
+        }
         if (DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus())) {
             throw new IllegalStateException("Cannot submit manual result: order is already COMPLETED (beneficiaryId="
                     + request.getBeneficiaryId() + ", orderType=" + request.getOrderType() + ")");
@@ -1450,7 +1554,8 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     // An X-ray the vendor reports as TB Presumptive (tbPresence true) is followed by an MTB order for
     // the same patient, created through createAndPushOrderLocked exactly like a push from the app:
     // same visit lookup, dedup (an MTB order the app already pushed is returned, not duplicated) and
-    // vendor routing (MANUAL_ENTRY when MTB has no vendor). The caller already holds the beneficiary
+    // vendor routing (MANUAL_ENTRY when MTB has no vendor). As an automatic follow-up it also reuses an
+    // MTB order that is already COMPLETED instead of ordering MTB again. The caller already holds the beneficiary
     // lock. Never throws — a failure here must not undo the saved X-ray result.
     private void pushMtbOrderAfterPositiveXray(DiagnosticOrder xray, Boolean tbPresence) {
         if (!DiagnosticOrderType.XRAY_CHEST.name().equals(xray.getOrderType()) || !Boolean.TRUE.equals(tbPresence)) {
@@ -1467,7 +1572,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             patient.setDateOfBirth(xray.getPatientDateOfBirth());
             patient.setSex(xray.getPatientSex());
             request.setPatient(patient);
-            DiagnosticOrder mtb = createAndPushOrderLocked(request, "SYSTEM");
+            DiagnosticOrder mtb = createAndPushOrderLocked(request, "SYSTEM", true);
             logger.info("MTB order after TB Presumptive X-ray: xrayOrderId={}, mtbOrderId={}, externalOrderId={}, status={}",
                     xray.getId(), mtb.getId(), mtb.getExternalOrderId(), mtb.getStatus());
         } catch (Exception e) {

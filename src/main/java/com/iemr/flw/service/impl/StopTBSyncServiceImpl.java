@@ -7,7 +7,10 @@ import com.google.gson.JsonParser;
 import com.iemr.flw.service.BeneficiaryService;
 import com.iemr.flw.service.CampConfigService;
 import com.iemr.flw.service.DiagnosticOrderService;
+import com.iemr.flw.dto.PendingRetestDto;
+import com.iemr.flw.service.ClinicalAssessmentCaseService;
 import com.iemr.flw.service.DynamicFormResponseService;
+import com.iemr.flw.service.RetestRequestService;
 import com.iemr.flw.service.StopTBService;
 import com.iemr.flw.service.StopTBSyncService;
 import com.iemr.flw.service.TBConfirmedCaseService;
@@ -55,6 +58,8 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
     /** The hub keeps 30 days of log; a token older than this may point at cleaned-up lines. */
     static final long MAX_TOKEN_AGE_SECONDS = 29L * 24 * 3600;
     private static final long SUPPORT_CHECK_TTL_MS = 5 * 60 * 1000L;
+    /** How far before the token's issue time a time-based delta looks for changes (see timeBasedChanges). */
+    static final long TIME_BASED_LOOKBACK_SECONDS = 5 * 60;
     private static final String FLOW_TABLE = "db_iemr.i_ben_flow_outreach";
 
     // Same date formats the existing getAll endpoints use for these records.
@@ -79,6 +84,10 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
     private ObjectMapper objectMapper;
     @Autowired
     private CampConfigService campConfigService;
+    @Autowired
+    private RetestRequestService retestRequestService;
+    @Autowired
+    private ClinicalAssessmentCaseService clinicalAssessmentCaseService;
 
     private static final long USER_SCOPE_TTL_MS = 5 * 60 * 1000L;
     private final Map<Integer, Map.Entry<Long, UserSyncScope>> userScopes = new java.util.concurrent.ConcurrentHashMap<>();
@@ -114,14 +123,17 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         Scope scope = new Scope(providerServiceMapID, villages, requestedTypes(types));
         // A token covers only the types and villages it was issued for; anything else needs a snapshot.
         usable = usable && parsed.typesMask() == scope.typesMask() && parsed.scopeHash() == scope.scopeHash();
+        // now was read before anything below reads records: it is the watermark the time-based changes of
+        // a new snapshot start from, and the end of the time-based window a delta page opens.
         if (!usable) {
             if (parsed != null) logger.info("Sync token {} not usable here, starting a snapshot", parsed);
-            return snapshotPage(serverId, SyncToken.snapshot(serverId, safePoint(), 0, 0, scope.typesMask(), scope.scopeHash()),
+            return snapshotPage(serverId,
+                    SyncToken.snapshot(serverId, safePoint(), 0, 0, scope.typesMask(), scope.scopeHash(), now),
                     scope, pageSize, authorisation);
         }
         return parsed.kind() == SyncToken.Kind.SNAPSHOT
                 ? snapshotPage(serverId, parsed, scope, pageSize, authorisation)
-                : deltaPage(serverId, parsed.seq(), scope, pageSize, authorisation);
+                : deltaPage(serverId, parsed, scope, pageSize, authorisation, now);
     }
 
     // ── Snapshot: everything in scope, type by type, keyset-paged ─────────────
@@ -143,7 +155,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             int want = pageSize - items.size();
             if (type == StopTBSyncType.BENEFICIARY) want = Math.min(want, MAX_BENEFICIARIES_PER_PAGE);
             List<Long> keys = snapshotKeys(type, scope, after, want);
-            Map<Long, String> records = build(type, keys, authorisation);
+            Map<Long, String> records = build(type, keys, scope, authorisation);
             for (Long key : keys) {
                 String data = records.get(key);
                 if (data != null) items.add(item(type, "upsert", key, at.seq(), data));
@@ -158,9 +170,14 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         }
 
         boolean done = typeIndex >= types.length;
+        // The first delta's time-based changes start from when the snapshot started, not when it finished:
+        // a record sent on an early page and changed while later pages were read is then sent again.
+        // A snapshot token issued before it carried its start time has none; it keeps the old behaviour.
+        long startedAt = at.issuedAt() > 0 ? at.issuedAt() : System.currentTimeMillis() / 1000;
         SyncToken next = done
-                ? SyncToken.delta(serverId, at.seq(), System.currentTimeMillis() / 1000, scope.typesMask(), scope.scopeHash())
-                : SyncToken.snapshot(serverId, at.seq(), typeIndex, after, scope.typesMask(), scope.scopeHash());
+                ? SyncToken.delta(serverId, at.seq(), startedAt, scope.typesMask(), scope.scopeHash())
+                : SyncToken.snapshot(serverId, at.seq(), typeIndex, after, scope.typesMask(), scope.scopeHash(),
+                        at.issuedAt());
         return page(serverId, true, items, next, !done);
     }
 
@@ -180,16 +197,23 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
     // ── Delta: records with log lines after the token ─────────────────────────
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> deltaPage(String serverId, long from, Scope scope, int pageSize,
-                                          String authorisation) {
+    private Map<String, Object> deltaPage(String serverId, SyncToken at, Scope scope, int pageSize,
+                                          String authorisation, long watermark) {
+        long from = at.seq();
         long safe = Math.max(safePoint(), from);
+        // The opt-in types (cxrAssessment, clinicalAssessment) are not in the change log, so a beneficiary
+        // entering the villages changes none of their rows. Their scope entry is read from the beneficiary's
+        // 'S' lines; when beneficiary itself was not requested, only those lines are read, for that alone.
+        boolean beneficiaryRequested = scope.types.contains(StopTBSyncType.BENEFICIARY);
+        boolean scopeEntryOnly = !beneficiaryRequested && scope.types.stream().anyMatch(StopTBSyncType::optIn);
         // One row per record: its latest line in range, and that line's op. Deduplicates a record
         // changed many times since the token.
         List<Object[]> rows = em.createNativeQuery(
                         "SELECT l.entity, l.row_pk, l.seq, l.op, g.scoped FROM db_iemr.t_sync_change_log l JOIN ("
                                 + "  SELECT c.entity, c.row_pk, MAX(c.seq) AS last_seq, MAX(c.op = 'S') AS scoped "
                                 + "  FROM db_iemr.t_sync_change_log c "
-                                + "  WHERE c.seq > :from AND c.seq <= :safe AND c.entity IN (:entities) AND ("
+                                + "  WHERE c.seq > :from AND c.seq <= :safe "
+                                + "  AND (c.entity IN (:entities) OR (:scopeEntryOnly = 1 AND c.entity = :benEntity AND c.op = 'S')) AND ("
                                 + "    (c.ben_reg_id IS NOT NULL AND EXISTS (SELECT 1 FROM db_iemr.i_ben_flow_outreach f "
                                 + "      WHERE f.beneficiary_reg_id = c.ben_reg_id AND f.providerServiceMapID = :psm AND f.villageID IN (:villages)))"
                                 + "    OR (c.beneficiary_id IS NOT NULL AND EXISTS (SELECT 1 FROM db_iemr.i_ben_flow_outreach f "
@@ -199,6 +223,8 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
                 .setParameter("from", from)
                 .setParameter("safe", safe)
                 .setParameter("entities", scope.logEntities())
+                .setParameter("scopeEntryOnly", scopeEntryOnly ? 1 : 0)
+                .setParameter("benEntity", StopTBSyncType.BENEFICIARY.logEntity())
                 .setParameter("psm", scope.psm)
                 .setParameter("villages", scope.villages)
                 .setParameter("limit", pageSize)
@@ -221,10 +247,11 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         Map<StopTBSyncType, List<Long>> keysByType = new EnumMap<>(StopTBSyncType.class);
         for (Object[] r : rows) {
             StopTBSyncType type = StopTBSyncType.fromLogEntity((String) r[0]);
-            if (type != null) keysByType.computeIfAbsent(type, t -> new ArrayList<>()).add(((Number) r[1]).longValue());
+            // A line read only for scope entry (beneficiary not requested) is never sent itself.
+            if (type != null && scope.types.contains(type)) keysByType.computeIfAbsent(type, t -> new ArrayList<>()).add(((Number) r[1]).longValue());
         }
         Map<StopTBSyncType, Map<Long, String>> built = new EnumMap<>(StopTBSyncType.class);
-        keysByType.forEach((type, keys) -> built.put(type, build(type, keys, authorisation)));
+        keysByType.forEach((type, keys) -> built.put(type, build(type, keys, scope, authorisation)));
 
         List<Map<String, Object>> items = new ArrayList<>();
         // Beneficiaries that came into scope (op 'S': new flow row, or a village / service change):
@@ -242,7 +269,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         for (Object[] r : rows) {
             lastSeq = ((Number) r[2]).longValue();
             StopTBSyncType type = StopTBSyncType.fromLogEntity((String) r[0]);
-            if (type == null) continue;
+            if (type == null || !scope.types.contains(type)) continue;
             long key = ((Number) r[1]).longValue();
             String data = built.get(type).get(key);
             String op = r[3] == null ? "U" : r[3].toString();
@@ -260,11 +287,13 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             long version = scopedSeq.values().stream().mapToLong(Long::longValue).max().orElse(lastSeq);
             for (StopTBSyncType type : scope.types) {
                 if (type == StopTBSyncType.BENEFICIARY) continue;
+                // Beneficiary not requested: entry lines were read only for the opt-in types.
+                if (!beneficiaryRequested && !type.optIn()) continue;
                 List<Long> keys = keysForBeneficiaries(type, scope, scopedRegIds);
                 List<Long> alreadySent = keysByType.getOrDefault(type, List.of());
                 keys.removeAll(alreadySent);
                 if (keys.isEmpty()) continue;
-                Map<Long, String> records = build(type, keys, authorisation);
+                Map<Long, String> records = build(type, keys, scope, authorisation);
                 for (Long key : keys) {
                     String data = records.get(key);
                     if (data != null) items.add(item(type, "upsert", key, version, data));
@@ -272,10 +301,105 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             }
         }
 
-        boolean hasMore = full;
-        long nextSeq = hasMore ? lastSeq : safe;
-        return page(serverId, false, items,
-                SyncToken.delta(serverId, nextSeq, System.currentTimeMillis() / 1000, scope.typesMask(), scope.scopeHash()), hasMore);
+        long nextSeq = full ? lastSeq : safe;
+        // The time-based changes fill what room the change-log lines left; the rest go on later pages.
+        TimeBasedPage timeBased = timeBasedChanges(scope, at, watermark, pageSize - items.size(), nextSeq,
+                authorisation);
+        items.addAll(timeBased.items);
+        SyncToken next = timeBased.done
+                ? SyncToken.delta(serverId, nextSeq, timeBased.windowEnd, scope.typesMask(), scope.scopeHash())
+                : SyncToken.delta(serverId, nextSeq, at.issuedAt(), scope.typesMask(), scope.scopeHash(),
+                        timeBased.typeIndex, timeBased.afterKey, timeBased.windowEnd);
+        // More to come until both the change log and the time-based changes are all sent.
+        return page(serverId, false, items, next, full || !timeBased.done);
+    }
+
+    /** One page's share of the time-based changes, and where the next page continues them. */
+    private static final class TimeBasedPage {
+        final List<Map<String, Object>> items = new ArrayList<>();
+        boolean done;
+        int typeIndex;
+        long afterKey;
+        long windowEnd;
+    }
+
+    /**
+     * Types outside the change log (cxrAssessment, clinicalAssessment) find their delta by time: every
+     * record in scope that changed since the token was issued, less a margin for second-resolution
+     * timestamps, late commits and clock skew (resending is harmless). Each is sent as an upsert while it
+     * still belongs in its list, else as a delete so the tablet drops it.
+     *
+     * Keyset-paged, type by type, at most capacity records per page. The window's end is the watermark
+     * of the page that opened it (read before any query); while it is part-way sent the token keeps its
+     * issue time and the cursor, and once it is all sent the next window starts at its end. A record
+     * that changes while the window is being paged is sent then if it is still ahead of the cursor, and
+     * again in the next window either way.
+     */
+    private TimeBasedPage timeBasedChanges(Scope scope, SyncToken at, long watermark, int capacity, long version,
+                                           String authorisation) {
+        TimeBasedPage out = new TimeBasedPage();
+        boolean resuming = at.timeBasedInProgress();
+        out.windowEnd = resuming ? at.timeWindowEnd() : watermark;
+        int typeIndex = resuming ? at.typeIndex() : 0;
+        long after = resuming ? at.afterKey() : 0;
+        long since = at.issuedAt() - TIME_BASED_LOOKBACK_SECONDS;
+        int remaining = Math.max(capacity, 0);
+        StopTBSyncType[] types = StopTBSyncType.values();
+        while (typeIndex < types.length) {
+            StopTBSyncType type = types[typeIndex];
+            if (!type.optIn() || !scope.types.contains(type)) {
+                typeIndex++;
+                after = 0;
+                continue;
+            }
+            if (remaining == 0) break;
+            List<Long> keys = changedKeysSince(type, scope, since, after, remaining);
+            out.items.addAll(timeBasedItems(type, scope, keys, version, authorisation));
+            if (keys.size() < remaining) {
+                typeIndex++;
+                after = 0;
+            } else {
+                after = keys.get(keys.size() - 1);
+            }
+            remaining -= keys.size();
+        }
+        out.done = typeIndex >= types.length;
+        out.typeIndex = typeIndex;
+        out.afterKey = after;
+        return out;
+    }
+
+    private List<Long> changedKeysSince(StopTBSyncType type, Scope scope, long since, long after, int limit) {
+        switch (type) {
+            case CXR:
+                return retestRequestService.changedKeysSince(scope.psm, scope.villages, since, after, limit);
+            case CLINICAL_ASSESSMENT:
+                return clinicalAssessmentCaseService.changedKeysSince(scope.psm, scope.villages, since, after, limit);
+            default:
+                return List.of();
+        }
+    }
+
+    private List<Map<String, Object>> timeBasedItems(StopTBSyncType type, Scope scope, List<Long> keys, long version,
+                                                     String authorisation) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (keys.isEmpty()) return items;
+        Map<Long, String> records = build(type, keys, scope, authorisation);
+        // A deleted retest carries its retestRequestId (the ID in the upsert's data), so the app can drop it
+        // by the same ID it stored: {"type":"cxrAssessment","op":"delete","key":..,"data":{"retestRequestId":..}}
+        Map<Long, Long> retestIds = type == StopTBSyncType.CXR
+                ? retestRequestService.retestIdsForKeys(keys) : Map.of();
+        for (Long key : keys) {
+            String data = records.get(key);
+            if (data != null) {
+                items.add(item(type, "upsert", key, version, data));
+            } else {
+                Long retestRequestId = retestIds.get(key);
+                items.add(item(type, "delete", key, version,
+                        retestRequestId != null ? "{\"retestRequestId\":" + retestRequestId + "}" : null));
+            }
+        }
+        return items;
     }
 
     @SuppressWarnings("unchecked")
@@ -290,7 +414,7 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
 
     // ── Records, in the same JSON each type's existing endpoint returns ───────
 
-    private Map<Long, String> build(StopTBSyncType type, List<Long> keys, String authorisation) {
+    private Map<Long, String> build(StopTBSyncType type, List<Long> keys, Scope scope, String authorisation) {
         Map<Long, String> out = new HashMap<>();
         if (keys.isEmpty()) return out;
         try {
@@ -324,6 +448,20 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
                 case DIAGNOSTIC_ORDER:
                     for (Map.Entry<Long, Map<String, Object>> e : diagnosticOrderService.getOrderRecordsByIds(keys).entrySet()) {
                         out.put(e.getKey(), objectMapper.writeValueAsString(e.getValue()));
+                    }
+                    return out;
+                case CXR:
+                    // Same JSON as one row of /diagnostic/retest/getRetestList; only pending ones.
+                    for (Map.Entry<Long, PendingRetestDto> e : retestRequestService.pendingByIds(keys).entrySet()) {
+                        out.put(e.getKey(), objectMapper.writeValueAsString(e.getValue()));
+                    }
+                    return out;
+                case CLINICAL_ASSESSMENT:
+                    // {"beneficiaryId": <id>} while the beneficiary still has an assessed case in this
+                    // scope (the ID is an entry of /clinicalAssessment/getAssessedCases).
+                    for (Long benId : clinicalAssessmentCaseService.assessedBeneficiaryIds(scope.psm, scope.villages,
+                            keys)) {
+                        out.put(benId, "{\"beneficiaryId\":" + benId + "}");
                     }
                     return out;
                 default:
@@ -452,7 +590,8 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
     private static Set<StopTBSyncType> requestedTypes(List<String> names) {
         Set<StopTBSyncType> out = EnumSet.noneOf(StopTBSyncType.class);
         if (names == null || names.isEmpty()) {
-            out.addAll(EnumSet.allOf(StopTBSyncType.class));
+            // Opt-in types (cxrAssessment, clinicalAssessment) only when named, so tablets that send no types see no change.
+            for (StopTBSyncType t : StopTBSyncType.values()) if (!t.optIn()) out.add(t);
             return out;
         }
         for (StopTBSyncType t : StopTBSyncType.values()) {

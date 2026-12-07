@@ -167,4 +167,14 @@ public interface DiagnosticOrderRepo extends JpaRepository<DiagnosticOrder, Long
             "AND (o.createdDate >= :dayStart OR o.status IN ('PENDING', 'IN_PROGRESS', 'COMPLETED', 'MANUAL_ENTRY', 'INVALID'))")
     boolean hasOrderTodayOrOpen(@Param("beneficiaryId") Long beneficiaryId, @Param("orderType") String orderType,
             @Param("dayStart") Timestamp dayStart);
+
+    // True when the beneficiary has an order of this type newer than orderId (higher id: created later)
+    // that already has a result of its own test. tb_suspected keeps one value per test for the
+    // beneficiary, so that newer result is the one it must show, not this older order's.
+    @Query("SELECT COUNT(o) > 0 FROM DiagnosticOrder o, DiagnosticResult r WHERE o.beneficiaryId = :beneficiaryId "
+            + "AND o.orderType = :orderType AND o.deleted = false AND o.id > :orderId "
+            + "AND r.externalOrderId = o.externalOrderId AND r.resultType = o.orderType AND r.deleted = false "
+            + "AND r.resultSummary IS NOT NULL")
+    boolean hasNewerOrderWithResult(@Param("beneficiaryId") Long beneficiaryId, @Param("orderType") String orderType,
+            @Param("orderId") Long orderId);
 }

@@ -7,9 +7,12 @@ import com.iemr.flw.dto.DiagnosticOrderRequestDto;
 import com.iemr.flw.dto.DiagnosticOrderResultDto;
 import com.iemr.flw.dto.DiagnosticOrderStatusSummaryDto;
 import com.iemr.flw.dto.ManualDiagnosticResultRequestDto;
+import com.iemr.flw.dto.RetestListRequestDto;
+import com.iemr.flw.dto.RetestListResponseDto;
 import com.iemr.flw.dto.VendorHealthDto;
 import com.iemr.flw.masterEnum.DiagnosticOrderType;
 import com.iemr.flw.service.DiagnosticOrderService;
+import com.iemr.flw.service.RetestRequestService;
 import com.iemr.flw.utils.ApiResponse;
 import com.iemr.flw.utils.response.OutputResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,9 +33,12 @@ public class DiagnosticOrderController {
     private final Logger logger = LoggerFactory.getLogger(DiagnosticOrderController.class);
 
     private final DiagnosticOrderService diagnosticOrderService;
+    private final RetestRequestService retestRequestService;
 
-    public DiagnosticOrderController(DiagnosticOrderService diagnosticOrderService) {
+    public DiagnosticOrderController(DiagnosticOrderService diagnosticOrderService,
+            RetestRequestService retestRequestService) {
         this.diagnosticOrderService = diagnosticOrderService;
+        this.retestRequestService = retestRequestService;
     }
 
     @PostMapping("/order/push")
@@ -143,7 +149,10 @@ public class DiagnosticOrderController {
             + "MANUAL_ENTRY if there is no vendor (send mdrRifResult or reasonToCloseRif). Otherwise the order "
             + "is COMPLETED; a vendor's differing result still replaces it when its documents are fetched. "
             + "An invalid result (resultSummary or mdrRifResult \"Invalid/Error\") closes the order. "
-            + "Rejected if that order is already COMPLETED or CLOSED (push a new order to test again). Closing (same as on /order/push): reasonToCloseXray for "
+            + "Rejected if that order is already COMPLETED or CLOSED (push a new order to test again), except "
+            + "that the same manual result sent again within 30 minutes is taken as a retry: the stored result is "
+            + "returned, nothing is saved, and a pending Clinical Specialist retest of the test is marked done. "
+            + "Closing (same as on /order/push): reasonToCloseXray for "
             + "XRAY_CHEST; reasonToCloseMTB when the MTB test wasn't done; reasonToCloseRif when MTB was positive but "
             + "MDR RIF wasn't done — closes that same order, keeping its MTB result. Patient/orderEvent are sourced "
             + "from the beneficiary's existing order for this type.")
@@ -171,6 +180,27 @@ public class DiagnosticOrderController {
         DiagnosticOrderStatusSummaryDto result =
                 diagnosticOrderService.getOrderStatusSummary(orderType.name(), villageId, providerServiceMapId);
         return ResponseEntity.ok(new ApiResponse(true, "Diagnostic order status summary fetched successfully", result));
+    }
+
+    @PostMapping("/retest/getRetestList")
+    @Operation(summary = "One page of the beneficiaries the Clinical Specialist doctor asked this camp to retest "
+            + "(X-ray / NAAT) that have no result of that test submitted since the request, oldest request first. "
+            + "Ordering through /order/push keeps the retest listed; submitting its result through /order/manualResult "
+            + "drops it (and a status change from central, e.g. ORDERED, does too). Body: vanId, providerServiceMapId, "
+            + "villageId (at least one required; providerServiceMapId + villageId lists the whole village), limit "
+            + "(records per page, default 20, max 100), offset (records to skip) or pageNo (from 0; offset = "
+            + "pageNo * limit when offset is not sent).")
+    public ResponseEntity<ApiResponse> getRetestList(@RequestBody RetestListRequestDto request) {
+        try {
+            RetestListResponseDto page = retestRequestService.getRetestList(request);
+            return ResponseEntity.ok(new ApiResponse(true, "Retest list fetched successfully", page));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(new ApiResponse(false, e.getMessage(), null));
+        } catch (Exception e) {
+            logger.error("Error in getRetestList: {}", e.getMessage(), e);
+            return ResponseEntity.internalServerError()
+                    .body(new ApiResponse(false, "Error fetching retest list: " + e.getMessage(), null));
+        }
     }
 
     @GetMapping("/vendor/health")

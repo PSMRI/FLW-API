@@ -34,6 +34,11 @@ public class StopTBSyncController {
      * Body: { token: string|null, providerServiceMapID: int, villageIds: [int] (empty = all of the user's
      * villages), types: [string], limit: int }.
      * types: the record types the app applies (all when omitted); changing it requires a new snapshot.
+     * "cxrAssessment" (opt-in: only when named) carries the pending retests, each item's data being one row of
+     * /diagnostic/retest/getRetestList; a retest that was ordered or cancelled comes as a delete.
+     * "clinicalAssessment" (opt-in) carries the beneficiaries with an assessed case, each item's key being the
+     * beneficiary ID and its data {"beneficiaryId": <id>}, as in /clinicalAssessment/getAssessedCases; one that no longer has an assessed
+     * case comes as a delete.
      * Response: { supported, serverId, snapshot, items: [{type, op, key, version, data}], nextToken, hasMore }.
      * Call again with nextToken while hasMore is true. On a server without the change log (AMRIT-DB before V132) the
      * response is { supported: false } and the app keeps using the getAll endpoints.
