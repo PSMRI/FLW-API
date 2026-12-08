@@ -608,7 +608,13 @@ public class IncentiveServiceImpl implements IncentiveService {
                     map.put("groupName", activity.getGroup());
                 }
                 map.put("isDefault", activity.getIsDefaultActivity());
-                map.put("approvalStatus", approvalStatus);
+                // ANM/CHO: ASHA Supervisor approved (105) is still pending for ANM, show as 102
+                if (("ANM".equalsIgnoreCase(roleName) || "CHO".equalsIgnoreCase(roleName))
+                        && Objects.equals(approvalStatus, 105)) {
+                    map.put("approvalStatus", 102);
+                } else {
+                    map.put("approvalStatus", approvalStatus);
+                }
                 map.put("isApproved", isApproved);
             } else {
                 map.put("groupName", activity.getGroup());
@@ -662,8 +668,11 @@ public class IncentiveServiceImpl implements IncentiveService {
         return diff >= 24L * 60 * 60 * 1000;
     }
     @Override
-    public String getAllIncentivesGroupedActivity(GetBenRequestHandler request) {
+    public String getAllIncentivesGroupedActivity(GetBenRequestHandler request, Integer callerUserId) {
         try {
+
+            // CG ANM/CHO: Pending (102) = ASHA Supervisor approved defaults (105) + other activities (102)
+            final boolean isCgAnmCaller = isCgAnmOrChoCaller(callerUserId, request.getUserId());
 
             LocalDate startDate = LocalDate.of(request.getYear(), request.getMonth(), 1);
             LocalDate endDate = startDate.plusMonths(1);
@@ -726,6 +735,12 @@ public class IncentiveServiceImpl implements IncentiveService {
                                             || Objects.equals(recordStatus, 105);
                                 }
 
+                                // CG ANM/CHO Pending: 105 (Supervisor approved default) + 102 (other activities)
+                                if (isCgAnmCaller && Objects.equals(requestedStatus, 102)) {
+                                    return (Objects.equals(recordStatus, 102) && (!isDefault || isApproved))
+                                            || Objects.equals(recordStatus, 105);
+                                }
+
                                 // Pending, rejected or other status
                                 return Objects.equals(
                                         recordStatus,
@@ -781,7 +796,12 @@ public class IncentiveServiceImpl implements IncentiveService {
                 r.setGroupName(groupCategoryName);
                 r.setActivityDec(description);
 
-                return modelMapper.map(r, IncentiveRecordDTO.class);
+                IncentiveRecordDTO dto = modelMapper.map(r, IncentiveRecordDTO.class);
+                // ANM/CHO: ASHA Supervisor approved (105) is still pending for ANM, show as 102
+                if (isCgAnmCaller && Objects.equals(dto.getApprovalStatus(), 105)) {
+                    dto.setApprovalStatus(102);
+                }
+                return dto;
 
             }).collect(Collectors.toList());
 
@@ -793,6 +813,30 @@ public class IncentiveServiceImpl implements IncentiveService {
         } catch (Exception e) {
             logger.error("Error in getAllIncentivesGroupedActivity", e);
             return null;
+        }
+    }
+
+    /**
+     * True when the caller is ANM/CHO and the ASHA belongs to CG.
+     */
+    private boolean isCgAnmOrChoCaller(Integer callerUserId, Integer ashaUserId) {
+        if (callerUserId == null || ashaUserId == null) {
+            return false;
+        }
+        try {
+            List<UserServiceRoleDTO> callerRoles = userRepo.getUserRole(callerUserId);
+            String roleName = (callerRoles != null && !callerRoles.isEmpty())
+                    ? callerRoles.get(0).getRoleName()
+                    : userService.getUserDetail(callerUserId).getRoleName();
+            if (!("ANM".equalsIgnoreCase(roleName) || "CHO".equalsIgnoreCase(roleName))) {
+                return false;
+            }
+            List<UserServiceRoleDTO> ashaRoles = userRepo.getUserRole(ashaUserId);
+            Integer stateId = (ashaRoles != null && !ashaRoles.isEmpty()) ? ashaRoles.get(0).getStateId() : null;
+            return stateId != null && stateId.intValue() == StateCode.CG.getStateCode();
+        } catch (Exception e) {
+            logger.warn("Could not resolve caller role for userId {}: {}", callerUserId, e.getMessage());
+            return false;
         }
     }
 
