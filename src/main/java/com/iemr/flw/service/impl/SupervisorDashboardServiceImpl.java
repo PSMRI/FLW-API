@@ -1175,7 +1175,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                  .mapToLong(Long::longValue)
                                  .sum();
 
-                     } else if (approvalStatusID.equals(105)) {
+                     } else if (approvalStatusID.equals(101) || approvalStatusID.equals(105)) {
+
+                         // Verified tab for ASHA Supervisor: 105 (Supervisor approved) + 101 (ANM verified)
 
                          incentiveActivityRecord = dbRecords.stream()
                                  .filter(record ->
@@ -1192,6 +1194,12 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                          )
                                  )
                                  .collect(Collectors.toList());
+
+                         totalAmount = incentiveActivityRecord.stream()
+                                 .map(IncentiveActivityRecord::getAmount)
+                                 .filter(Objects::nonNull)
+                                 .mapToLong(Long::longValue)
+                                 .sum();
 
                      } else if (approvalStatusID.equals(106)) {
 
@@ -1440,7 +1448,8 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
 
                     }else if(roleName.equalsIgnoreCase("ASHA Supervisor")) {
-                        verified = counts[0] != null ? ((Number) counts[0]).longValue() : 0;
+                        // Verified = 101 (ANM verified) + 105 (Supervisor approved), same as dashboard tile
+                        verified = counts[3] != null ? ((Number) counts[3]).longValue() : 0;
 
                         if(approvalStatusID.equals(106)){
                             unclaimedCount = counts[1] != null ? ((Number) counts[1]).longValue() : 0;
