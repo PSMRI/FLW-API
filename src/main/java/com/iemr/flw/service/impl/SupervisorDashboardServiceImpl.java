@@ -1360,6 +1360,17 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                  .filter(Objects::nonNull)
                                  .mapToLong(Long::longValue)
                                  .sum();
+                     }else if(approvalStatusID.equals(101) || approvalStatusID.equals(105)){
+                         // ANM/CHO Verified tab: only records the ANM verified (101).
+                         // 105 = ASHA Supervisor approved, still pending for ANM.
+                         incentiveActivityRecord = dbRecords.stream()
+                                 .filter(r -> Objects.equals(r.getApprovalStatus(), 101))
+                                 .collect(Collectors.toList());
+                         totalAmount = incentiveActivityRecord.stream()
+                                 .map(IncentiveActivityRecord::getAmount)
+                                 .filter(Objects::nonNull)
+                                 .mapToLong(Long::longValue)
+                                 .sum();
                      }else if(approvalStatusID.equals(0)){
                          incentiveActivityRecord = dbRecords.stream()
                                  .filter(r->((r.getApprovalStatus().equals(102) && r.getIsClaimed()) ||(r.getApprovalStatus().equals(102) && !r.getIsClaimed()) || r.getApprovalStatus().equals(103) || r.getApprovalStatus().equals(105) || r.getApprovalStatus().equals(101) || r.getApprovalStatus().equals(104))).collect(Collectors.toList());

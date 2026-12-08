@@ -521,8 +521,8 @@ public class IncentiveServiceImpl implements IncentiveService {
                                             || Objects.equals(recStatus, 105);
                                 }
 
-                                return Objects.equals(recStatus, 101)
-                                        || Objects.equals(recStatus, 105);
+                                // ANM/CHO Verified: only ANM verified (101); 105 is still pending for ANM
+                                return Objects.equals(recStatus, 101);
                             })
                             .collect(Collectors.toList());
 
@@ -727,6 +727,12 @@ public class IncentiveServiceImpl implements IncentiveService {
                                     return status102
                                             || status105
                                             || status104;
+                                }
+
+                                // CG ANM/CHO Verified: only ANM verified (101); 105 is still pending for ANM
+                                if (isCgAnmCaller && (Objects.equals(requestedStatus, 105)
+                                        || Objects.equals(requestedStatus, 101))) {
+                                    return Objects.equals(recordStatus, 101);
                                 }
 
                                 // Verified: 101 or 105
