@@ -160,7 +160,10 @@ public interface SupervisorDashboardRepo extends JpaRepository<IncentiveActivity
 			+ "SUM(CASE WHEN iar.approval_status = 101 THEN 1 ELSE 0 END) AS verified, "
 			+ "SUM(CASE WHEN iar.approval_status = 103 THEN 1 ELSE 0 END) AS rejected, "
 			+ "SUM(CASE WHEN iar.approval_status = 102 THEN 1 ELSE 0 END) AS pending, "
-			+ "SUM(CASE WHEN iar.approval_status IN (102,105) THEN 1 ELSE 0 END) AS approved "
+			// ANM pending: default activities approved by ASHA Supervisor (105) + other activities (102)
+			+ "SUM(CASE WHEN iar.approval_status = 105 "
+			+ "      OR (iar.approval_status = 102 AND (COALESCE(iar.is_default_activity, 0) = 0 OR iar.is_approved = 1)) "
+			+ "    THEN 1 ELSE 0 END) AS approved "
 			+ "FROM incentive_activity_record iar "
 			+ "WHERE iar.asha_id IN (:ashaIds) "
 			+ "AND iar.created_date >= :startDate "

@@ -1404,7 +1404,15 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 activity.put("reason", record.getReason());
                 activity.put("otherReason", record.getOtherReason());
                 activity.put("approvalDate", record.getApprovalDate());
-                activity.put("approvalStatus", record.getApprovalStatus());
+
+                // CG ANM/CHO: ASHA Supervisor approved (105) is still pending for ANM, so show it as 102
+                Integer displayStatus = record.getApprovalStatus();
+                if (stateCode.equals(StateCode.CG.getStateCode())
+                        && ("ANM".equalsIgnoreCase(roleName) || "CHO".equalsIgnoreCase(roleName))
+                        && Objects.equals(displayStatus, IncentiveApprovalStatus.APPROVED.getCode())) {
+                    displayStatus = IncentiveApprovalStatus.PENDING.getCode();
+                }
+                activity.put("approvalStatus", displayStatus);
                 if(record.getVerifiedByUserId()!=null){
                     activity.put("verifiedByUserName", userService.getUserDetail(record.getVerifiedByUserId()).getName());
                     activity.put("verifiedByUserId", record.getVerifiedByUserId());
