@@ -45,7 +45,8 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 			+ "AND iar.start_date >= :startDate "
 			+ "AND iar.end_date < :endDate "
 			+ "AND (:approvalStatus = 0 "
-			+ "OR iar.approval_status = :approvalStatus)",
+			+ "OR (:approvalStatus IN (101, 105) AND iar.approval_status IN (101, 105)) "
+			+ "OR (:approvalStatus NOT IN (101, 105) AND iar.approval_status = :approvalStatus))",
 			nativeQuery = true)
 	List<Object[]> getAshasAtFacility(
 			@Param("supervisorUserID") Integer supervisorUserID,
@@ -219,7 +220,8 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 			+ "AND iar.start_date >= :startDate "
 			+ "AND iar.end_date < :endDate "
 			+ "AND ( :approvalStatus = 0 "
-			+ "OR iar.approval_status = :approvalStatus )",
+			+ "OR (:approvalStatus IN (101, 105) AND iar.approval_status IN (101, 105)) "
+			+ "OR (:approvalStatus NOT IN (101, 105) AND iar.approval_status = :approvalStatus) )",
 			nativeQuery = true)
 	List<Object[]> getAshasAtFacility(
 			@Param("supervisorUserID") Integer supervisorUserID,

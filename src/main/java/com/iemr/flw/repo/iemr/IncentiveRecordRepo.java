@@ -611,6 +611,46 @@ public interface IncentiveRecordRepo extends JpaRepository<IncentiveActivityReco
     List<IncentiveActivityRecord> findApprovedForMonth(
             @Param("ashaId") Integer ashaId,
             @Param("status") Integer status);
+
+    // AM: ASHA Supervisor approval - update only default or only non-default activities of the month
+    @Modifying
+    @Transactional
+    @Query("""
+            UPDATE IncentiveActivityRecord iar
+            SET iar.approvalStatus = :approvalStatus,
+                iar.verifiedByUserId = :ashaSupervisorUserId,
+                iar.reason = NULL,
+                iar.otherReason = NULL,
+                iar.approvalDate = :approvalDate,
+                iar.verifiedByUserName = :ashaSupervisorUserName
+            WHERE iar.ashaId = :ashaId
+              AND iar.isClaimed = true
+              AND COALESCE(iar.isDefaultActivity, false) = :isDefaultActivity
+              AND iar.createdDate >= :startDate
+              AND iar.createdDate < :endDate
+            """)
+    int updateApprovalStatusByAshaAndDateRangeAndDefaultFlag(
+            @Param("ashaId") Integer ashaId,
+            @Param("approvalStatus") Integer approvalStatus,
+            @Param("isDefaultActivity") Boolean isDefaultActivity,
+            @Param("startDate") Timestamp startDate,
+            @Param("endDate") Timestamp endDate,
+            @Param("approvalDate") Timestamp approvalDate,
+            @Param("ashaSupervisorUserId") Integer ashaSupervisorUserId,
+            @Param("ashaSupervisorUserName") String ashaSupervisorUserName);
+
+    // AM: records approved by the supervisor in the month (default = 105, others = requested status)
+    @Query("SELECT r FROM IncentiveActivityRecord r " +
+            "WHERE r.ashaId = :ashaId " +
+            "AND r.isClaimed = true " +
+            "AND r.approvalStatus IN :statuses " +
+            "AND r.createdDate >= :startDate " +
+            "AND r.createdDate < :endDate")
+    List<IncentiveActivityRecord> findApprovedByStatusesAndDateRange(
+            @Param("ashaId") Integer ashaId,
+            @Param("statuses") List<Integer> statuses,
+            @Param("startDate") Timestamp startDate,
+            @Param("endDate") Timestamp endDate);
 }
 
 

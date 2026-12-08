@@ -227,7 +227,8 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 List<Object[]> statusRows = dashboardRepo.getIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
                 if (statusRows != null) {
                     for (Object[] sRow : statusRows) {
-                        long verified = ((Number) sRow[2]).longValue();
+                        // AM: Verified = 101 + 105 (ASHA Supervisor approval sets 105 on default activities)
+                        long verified = ((Number) sRow[5]).longValue();
                         long rejected = ((Number) sRow[3]).longValue();
                         long pending = ((Number) sRow[4]).longValue();
 
@@ -611,7 +612,8 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 List<Object[]> statusRows = dashboardRepo.getIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
                 if (statusRows != null) {
                     for (Object[] sRow : statusRows) {
-                        long verified = ((Number) sRow[2]).longValue();
+                        // AM: Verified = 101 + 105 (ASHA Supervisor approval sets 105 on default activities)
+                        long verified = ((Number) sRow[5]).longValue();
                         long rejected = ((Number) sRow[3]).longValue();
                         long pending = ((Number) sRow[4]).longValue();
 
@@ -968,11 +970,22 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
              if(stateCode.equals(StateCode.AM.getStateCode())){
                  List<IncentiveActivityRecord> dbRecords =
                          incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
+                 // AM Verified tab (101 / 105): ASHA Supervisor approval sets 105 on default activities
+                 boolean isVerifiedTab = approvalStatusID.equals(101) || approvalStatusID.equals(105);
                  incentiveActivityRecord=   dbRecords
                          .stream()
                          .filter(r -> approvalStatusID == 0 ||
-                                 approvalStatusID.equals(r.getApprovalStatus()))
+                                 approvalStatusID.equals(r.getApprovalStatus()) ||
+                                 (isVerifiedTab && (Objects.equals(r.getApprovalStatus(), 101)
+                                         || Objects.equals(r.getApprovalStatus(), 105))))
                          .collect(Collectors.toList());
+                 if (isVerifiedTab) {
+                     totalAmount = incentiveActivityRecord.stream()
+                             .map(IncentiveActivityRecord::getAmount)
+                             .filter(Objects::nonNull)
+                             .mapToLong(Long::longValue)
+                             .sum();
+                 }
              }else if(stateCode.equals(StateCode.CG.getStateCode())){
                  List<IncentiveActivityRecord> dbRecords =
                          incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
@@ -1467,7 +1480,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                     }
                 }else {
-                    verified = counts[0] != null ? ((Number) counts[0]).longValue() : 0;
+                    // AM: Verified = 101 + 105
+                    verified = (counts[0] != null ? ((Number) counts[0]).longValue() : 0)
+                            + (counts.length > 3 && counts[3] != null ? ((Number) counts[3]).longValue() : 0);
                     pending = counts[1] != null ? ((Number) counts[1]).longValue() : 0;
                     rejected = counts[2] != null ? ((Number) counts[2]).longValue() : 0;
                 }
@@ -1621,10 +1636,20 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                      if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())) {
 
-                         updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
-                                 ashaId, approvalStatus, startDate, endDate,
-                                 approvalDate, ashaSupervisorUserId,
-                                 ashaSupervisorDetails.getUserName());
+                         if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                             // AM: ASHA Supervisor approval -> default activities 105, other activities as requested
+                             updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRangeAndDefaultFlag(
+                                     ashaId, IncentiveApprovalStatus.APPROVED.getCode(), true, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
+                             updatedCount += incentiveRecordRepo.updateApprovalStatusByAshaAndDateRangeAndDefaultFlag(
+                                     ashaId, approvalStatus, false, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
+                         } else {
+                             updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
+                                     ashaId, approvalStatus, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId,
+                                     ashaSupervisorDetails.getUserName());
+                         }
 
                      } else if(ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())){
 
@@ -1674,7 +1699,18 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                                  Long id = Long.parseLong(incentiveId.trim());
 
-                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveId(id, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
+                                 Integer statusToSet = approvalStatus;
+                                 if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                                     // AM: ASHA Supervisor approval -> default activities 105
+                                     boolean isDefault = incentiveRecordRepo.findById(id)
+                                             .map(r -> Boolean.TRUE.equals(r.getIsDefaultActivity()))
+                                             .orElse(false);
+                                     if (isDefault) {
+                                         statusToSet = IncentiveApprovalStatus.APPROVED.getCode();
+                                     }
+                                 }
+
+                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveId(id, ashaId, statusToSet, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
 
                              }
                          }
@@ -1743,9 +1779,18 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                     List<IncentiveActivityRecord> approvedRecords;
 
                     if (incentiveIds == null || incentiveIds.trim().isEmpty()) {
-                        approvedRecords = incentiveRecordRepo
-                                .findApprovedForMonth(
-                                        ashaId, approvalStatus);
+                        if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
+                                && "ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                            // AM: default activities were set to 105 by the supervisor approval
+                            approvedRecords = incentiveRecordRepo.findApprovedByStatusesAndDateRange(
+                                    ashaId,
+                                    Arrays.asList(approvalStatus, IncentiveApprovalStatus.APPROVED.getCode()),
+                                    startDate, endDate);
+                        } else {
+                            approvedRecords = incentiveRecordRepo
+                                    .findApprovedForMonth(
+                                            ashaId, approvalStatus);
+                        }
                     } else {
                         List<Long> ids = Arrays.stream(incentiveIds.split(","))
                                 .map(String::trim).filter(v -> !v.isEmpty())
