@@ -44,6 +44,10 @@ public class CampConfigService {
 
     private volatile Integer parkingPlaceID;
     private volatile Integer facilityID;
+    private volatile String stateName;
+    // True once the van's m_van row has been read: a null value after that is the van's real data (no store, no
+    // state), not a failed lookup. Not a cache guard, so missing values are still re-read on each call.
+    private volatile boolean vanRead;
 
     public Integer getVanID() {
         if (vanID <= 0) {
@@ -85,11 +89,28 @@ public class CampConfigService {
         return facilityID;
     }
 
+    // Name of the configured van's state (m_van.StateID -> m_state.StateName); null when the camp is not
+    // configured, the van has no state, or it isn't in m_state. Decides the default device mode when no Camp
+    // Setup is saved (government states).
+    public String getStateName() {
+        if (stateName == null) loadVanDetails();
+        return stateName;
+    }
+
+    // Whether the configured van's m_van row has been read (retrying the read if not). False after a DB error
+    // or when the van is not in m_van, so a null getStateName() can be told apart from a failed lookup.
+    public boolean isVanRead() {
+        if (!vanRead) loadVanDetails();
+        return vanRead;
+    }
+
     private synchronized void loadVanDetails() {
-        if (!isCampConfigured() || (parkingPlaceID != null && facilityID != null)) return;
+        if (!isCampConfigured() || (parkingPlaceID != null && facilityID != null && stateName != null)) return;
         try {
             List<?> rows = entityManager.createNativeQuery(
-                    "SELECT ParkingPlaceID, FacilityID FROM db_iemr.m_van WHERE VanID = :vanID AND Deleted = false")
+                    "SELECT v.ParkingPlaceID, v.FacilityID, v.StateID, s.StateName FROM db_iemr.m_van v "
+                    + "LEFT JOIN db_iemr.m_state s ON s.StateID = v.StateID "
+                    + "WHERE v.VanID = :vanID AND v.Deleted = false")
                     .setParameter("vanID", vanID)
                     .getResultList();
             if (rows.isEmpty()) {
@@ -99,6 +120,8 @@ public class CampConfigService {
             Object[] row = (Object[]) rows.get(0);
             parkingPlaceID = row[0] != null ? ((Number) row[0]).intValue() : null;
             facilityID = row[1] != null ? ((Number) row[1]).intValue() : null;
+            stateName = row[3] != null && !row[3].toString().isBlank() ? row[3].toString().trim() : null;
+            vanRead = true;
         } catch (Exception e) {
             logger.error("Cannot read m_van details for vanID " + vanID, e);
         }

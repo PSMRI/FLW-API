@@ -15,7 +15,9 @@ import org.springframework.web.client.ResourceAccessException;
 
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -51,32 +53,49 @@ public class DiagnosticPollSchedulerService {
                 diagnosticOrderRepo::findTrueNatDueForPoll);
     }
 
+    // Each order is polled with the provider it was created with, not the camp's current mode: after Camp
+    // Setup switches a device to MANUAL, its orders already sent to the vendor still get their results.
+    // Orders without a provider (manual) are never polled. Each provider is pinged once per tick, and its
+    // orders are skipped this tick if it is down (or drops mid-tick), without holding up another provider.
     private void pollDueOrders(String label, DiagnosticOrderType orderType, Supplier<List<DiagnosticOrder>> dueOrders) {
-        String providerCode = providerFactory.getProviderCodeForOrderType(orderType);
-        if (providerCode == null || providerCode.isBlank()) {
-            logger.debug("No active vendor configured for {} — skipping poll tick", label);
-            return;
-        }
         List<DiagnosticOrder> candidates = dueOrders.get();
-        logger.info("{} poll tick: {} order(s) in due-for-poll queue", label, candidates.size());
-        if (candidates.isEmpty()) return;
-
-        if (!providerFactory.getProvider(providerCode).checkHealth(orderType)) {
-            logger.warn("{} vendor ping failed — skipping poll tick, {} order(s) left for the next tick",
-                    label, candidates.size());
-            return;
-        }
-
-        int polled = 0;
+        Map<String, List<DiagnosticOrder>> byProvider = new LinkedHashMap<>();
         for (DiagnosticOrder order : candidates) {
-            polled++;
-            if (!pollSingle(order)) {
-                logger.warn("{} vendor unreachable mid-tick — stopping, {} order(s) left for the next tick",
-                        label, candidates.size() - polled);
-                break;
-            }
+            String code = order.getProviderCode();
+            if (code == null || code.isBlank()) continue;
+            byProvider.computeIfAbsent(code, k -> new ArrayList<>()).add(order);
         }
-        logger.info("Polled {} of {} pending {} diagnostic orders", polled, candidates.size(), label);
+        int vendorOrders = byProvider.values().stream().mapToInt(List::size).sum();
+        logger.info("{} poll tick: {} vendor order(s) in due-for-poll queue", label, vendorOrders);
+
+        for (Map.Entry<String, List<DiagnosticOrder>> group : byProvider.entrySet()) {
+            String providerCode = group.getKey();
+            List<DiagnosticOrder> orders = group.getValue();
+            if (!isProviderUp(providerCode, orderType)) {
+                logger.warn("{} {} vendor ping failed — {} order(s) left for the next tick",
+                        providerCode, label, orders.size());
+                continue;
+            }
+            int polled = 0;
+            for (DiagnosticOrder order : orders) {
+                polled++;
+                if (!pollSingle(order)) {
+                    logger.warn("{} {} vendor unreachable mid-tick — stopping, {} order(s) left for the next tick",
+                            providerCode, label, orders.size() - polled);
+                    break;
+                }
+            }
+            logger.info("Polled {} of {} pending {} diagnostic orders on {}", polled, orders.size(), label, providerCode);
+        }
+    }
+
+    private boolean isProviderUp(String providerCode, DiagnosticOrderType orderType) {
+        try {
+            return providerFactory.getProvider(providerCode).checkHealth(orderType);
+        } catch (Exception e) {
+            logger.warn("No usable provider {} for {} poll: {}", providerCode, orderType, e.getMessage());
+            return false;
+        }
     }
 
     // A completed order's documents come from a second vendor call after the result is saved; if that

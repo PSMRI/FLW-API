@@ -48,6 +48,11 @@ public class DiagnosticResult {
     @Column(name = "drug_resistance_presence")
     private Boolean drugResistancePresence;
 
+    // The device that ran this test: for X-ray, the camp's configured X-ray device (diagnostic.xray.device-id);
+    // for MTB / MDR_RIF, the TrueNat machine's TruelabId from that test's vendor report. Null until known.
+    @Column(name = "device_id", length = 100)
+    private String deviceId;
+
     @Column(name = "created_by")
     private String createdBy;
 

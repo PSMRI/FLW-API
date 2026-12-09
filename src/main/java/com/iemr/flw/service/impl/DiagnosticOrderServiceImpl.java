@@ -40,6 +40,7 @@ import com.google.common.cache.LoadingCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -81,10 +82,15 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     // Invalid test outcomes: the result is still recorded (result row, tb_suspected write-back, documents)
     // but the order is CLOSED instead of COMPLETED, so a retest can be pushed. The vendor reports an
     // invalid MTB run as "Error-2"; a manual entry uses "Invalid/Error".
-    private static final String XRAY_INVALID_RESULT = "AI Invalid Result";
+    // Any X-ray summary starting with this (e.g. "AI Invalid Result"), case ignored, is an invalid X-ray.
+    private static final String XRAY_INVALID_PREFIX = "AI Invalid";
     private static final String XRAY_TB_PRESUMPTIVE = "TB Presumptive";
     private static final String SPUTUM_INVALID_POLLED_RESULT = "Error-2";
     private static final String SPUTUM_INVALID_MANUAL_RESULT = "Invalid/Error";
+
+    // This camp's X-ray device, recorded on each X-ray result row. Blank = not configured (left null).
+    @Value("${diagnostic.xray.device-id:}")
+    private String xrayDeviceId;
 
     @Autowired
     private DiagnosticOrderRepo diagnosticOrderRepo;
@@ -488,7 +494,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         boolean dropRif = existingRif.isPresent() && !hasRif && rifNoLongerNeeded(order, pollResult.getResultSummary());
         // A poll that brings nothing new must not rewrite the rows: every rewrite resets processed
         // (so MMU re-uploads the order) and would re-send it to every tablet.
-        boolean mainUnchanged = existingMain.isPresent() && sameMainResult(order, existingMain.get(), pollResult);
+        String mainDeviceId = mainDeviceId(order, existingMain, pollResult);
+        boolean mainUnchanged = existingMain.isPresent() && sameMainResult(order, existingMain.get(), pollResult)
+                && (mainDeviceId == null || mainDeviceId.equals(existingMain.get().getDeviceId()));
         boolean rifUnchanged = !dropRif
                 && (!hasRif || (existingRif.isPresent() && sameRifResult(existingRif.get(), pollResult)));
         boolean orderUnchanged = sameOrderStatus(order, pollResult);
@@ -512,6 +520,8 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             }
             row.setTbPresence(pollResult.getTbPresence());
             row.setTbConfidence(pollResult.getTbConfidence());
+            // Only overwritten with a known device: a manual entry (no device) keeps a recorded one.
+            if (mainDeviceId != null) row.setDeviceId(mainDeviceId);
         });
         DiagnosticResult rif = existingRif.orElse(null);
         if (hasRif) {
@@ -519,6 +529,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 row.setProviderStatus(rifStatus(pollResult));
                 row.setResultSummary(blankToNull(pollResult.getDrugResistanceSummary()));
                 row.setDrugResistancePresence(pollResult.getDrugResistancePresence());
+                if (pollResult.getDrugResistanceDeviceId() != null) {
+                    row.setDeviceId(pollResult.getDrugResistanceDeviceId());
+                }
             });
         } else if (dropRif) {
             DiagnosticResult stale = existingRif.get();
@@ -600,11 +613,31 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         }
     }
 
+    // Device for the order's own test row. TrueNat: the TruelabId the vendor reported (null on manual entry).
+    // X-ray: this camp's configured device, kept once recorded so a later config change doesn't rewrite it.
+    private String mainDeviceId(DiagnosticOrder order, Optional<DiagnosticResult> existing, DiagnosticPollResult p) {
+        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(order.getOrderType())) {
+            return p.getMainDeviceId();
+        }
+        String recorded = existing.map(DiagnosticResult::getDeviceId).orElse(null);
+        return recorded != null ? recorded : blankToNull(xrayDeviceId);
+    }
+
     // The order's own test row (X-ray, MTB or MTB_PLUS).
     private Optional<DiagnosticResult> mainResult(DiagnosticOrder order) {
         if (order.getExternalOrderId() == null) return Optional.empty();
         return diagnosticResultRepo.findByExternalOrderIdAndResultTypeAndDeletedFalse(
                 order.getExternalOrderId(), order.getOrderType());
+    }
+
+    // Whether a result row shows its test has started: it has a result, or a status past waiting (e.g.
+    // IN_PROGRESS, COMPLETED, INVALID, FAILED). A PENDING poll with no result also writes a row, empty and
+    // PENDING: that is only a placeholder, not a test.
+    private static boolean testStarted(DiagnosticResult row) {
+        if (blankToNull(row.getResultSummary()) != null) return true;
+        String status = blankToNull(row.getProviderStatus());
+        return status != null && !DiagnosticOrderStatus.PENDING.name().equalsIgnoreCase(status)
+                && !DiagnosticOrderStatus.MANUAL_ENTRY.name().equalsIgnoreCase(status);
     }
 
     // The MDR RIF row of an MTB/MTB_PLUS order, once its RIF test exists.
@@ -781,6 +814,26 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         return received.orElse(false);
     }
 
+    // The vendor's result matches the manual one, so nothing is rewritten — only the device that ran each
+    // test (TruelabId) is recorded on its row. tb_suspected is left alone: it holds the beneficiary's latest
+    // referral, which may belong to a newer order. The order is flagged so MMU uploads the rows again.
+    private void recordVendorDevices(DiagnosticOrder order, DiagnosticResult main, String mainDeviceId,
+                                     DiagnosticResult rif, String rifDeviceId) {
+        boolean mainChanged = setDeviceIfChanged(main, mainDeviceId);
+        boolean rifChanged = setDeviceIfChanged(rif, rifDeviceId);
+        if (!mainChanged && !rifChanged) return;
+        if (mainChanged) diagnosticResultRepo.save(main);
+        if (rifChanged) diagnosticResultRepo.save(rif);
+        order.setProcessed("N");
+        diagnosticOrderRepo.save(order);
+    }
+
+    private static boolean setDeviceIfChanged(DiagnosticResult row, String deviceId) {
+        if (row == null || deviceId == null || deviceId.equals(row.getDeviceId())) return false;
+        row.setDeviceId(deviceId);
+        return true;
+    }
+
     // A manually entered result is replaced by the vendor's wherever the vendor has a value and it
     // differs: the MTB / X-ray result, and the MDR RIF result. A value the vendor doesn't have yet
     // (e.g. RIF still running) keeps what was entered. The order status is then worked out the same
@@ -808,6 +861,15 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         boolean mainStatusChanged = vendorMainStatus != null && !vendorMainStatus.equalsIgnoreCase(
                 storedMain != null && storedMain.getProviderStatus() != null ? storedMain.getProviderStatus() : "");
         if (!summaryChanged && !rifChanged && !rifStatusChanged && !mainStatusChanged) {
+            recordVendorDevices(order, storedMain, vendorSummary != null ? vendor.getMainDeviceId() : null,
+                    storedRif, vendorRif != null ? vendor.getDrugResistanceDeviceId() : null);
+            // The vendor confirms the manual X-ray result: if it calls for MTB (TB Presumptive / Abnormal),
+            // place the MTB order the same as when the vendor's result differs. If the X-ray already has its
+            // MTB order (placed for the manual entry, even if since closed), nothing is created.
+            // (Only COMPLETED orders reach the document back-fill, so this is a completed X-ray.)
+            if (vendorSummary != null) {
+                pushMtbOrderAfterPositiveXray(order, vendorSummary);
+            }
             return false;
         }
 
@@ -836,6 +898,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         DiagnosticPollResult merged = new DiagnosticPollResult(status, null, summary, null, null, null,
                 tbPresence, null, drugResistance, rifSummary, rifStatus);
         merged.setMainStatus(vendorMainStatus);
+        // The vendor's devices go with the vendor's results replacing the manual ones.
+        merged.setMainDeviceId(vendorSummary != null ? vendor.getMainDeviceId() : null);
+        merged.setDrugResistanceDeviceId(vendorRif != null ? vendor.getDrugResistanceDeviceId() : null);
         if (!markInvalidTrueNatResult(order, merged) && status == DiagnosticOrderStatus.COMPLETED
                 && (isInvalidResult(order.getOrderType(), summary, SPUTUM_INVALID_POLLED_RESULT)
                     || isInvalidResult(order.getOrderType(), summary, SPUTUM_INVALID_MANUAL_RESULT))) {
@@ -849,9 +914,65 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 storedRifSummary, rifSummary, order.getStatus(), status);
         processResult(order, merged, true, "SYSTEM");
         if (summaryChanged && status == DiagnosticOrderStatus.COMPLETED) {
-            pushMtbOrderAfterPositiveXray(order, tbPresence);
+            followUpCorrectedXray(order, storedSummary, summary);
+        } else if (summaryChanged && status == DiagnosticOrderStatus.CLOSED) {
+            // The vendor's real X-ray result is "AI Invalid ...": the X-ray is retaken.
+            pushXrayRetakeAfterInvalid(order, summary);
         }
         return true;
+    }
+
+    // The vendor's real X-ray result replaced a different manual one. The MTB follow-up goes with it:
+    //   Normal -> TB Presumptive / Abnormal : place the MTB order now
+    //   TB Presumptive <-> Abnormal        : nothing (MTB was already called for)
+    //   TB Presumptive / Abnormal -> Normal : cancel the MTB order placed for the manual result
+    private void followUpCorrectedXray(DiagnosticOrder xray, String manualSummary, String vendorSummary) {
+        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(xray.getOrderType())) return;
+        boolean neededBefore = xrayNeedsMtb(manualSummary);
+        boolean neededNow = xrayNeedsMtb(vendorSummary);
+        if (!neededBefore && neededNow) {
+            pushMtbOrderAfterPositiveXray(xray, vendorSummary);
+        } else if (neededBefore && !neededNow) {
+            cancelMtbOrderAfterXray(xray, manualSummary, vendorSummary);
+        }
+    }
+
+    // Closes the MTB order placed for an X-ray result that turned out not to need it: the beneficiary's
+    // latest MTB order created on/after the X-ray order, and only while no test has been done on it
+    // (PENDING or MANUAL_ENTRY with no result). One with a result, or already completed/closed, is left
+    // as it is. Closed with reason_to_close_mtb (kept for history) and cancelled on the vendor too.
+    // The caller holds the beneficiary lock. Never throws — the saved X-ray result must stand.
+    private void cancelMtbOrderAfterXray(DiagnosticOrder xray, String manualSummary, String vendorSummary) {
+        try {
+            DiagnosticOrder mtb = mtbFollowUpOf(xray).orElse(null);
+            if (mtb == null) {
+                logger.info("No MTB order placed after X-ray orderId={} to cancel (X-ray '{}' -> '{}')",
+                        xray.getId(), manualSummary, vendorSummary);
+                return;
+            }
+            boolean notStarted = (DiagnosticOrderStatus.PENDING.name().equals(mtb.getStatus())
+                    || DiagnosticOrderStatus.MANUAL_ENTRY.name().equals(mtb.getStatus()))
+                    && mainResult(mtb).map(r -> !testStarted(r)).orElse(true);
+            if (!notStarted) {
+                logger.warn("Not cancelling MTB orderId={} (status={}) after X-ray orderId={} corrected '{}' -> '{}': "
+                                + "its test has already started or finished",
+                        mtb.getId(), mtb.getStatus(), xray.getId(), manualSummary, vendorSummary);
+                return;
+            }
+            String reason = "X-ray result corrected from '" + manualSummary + "' to '" + vendorSummary
+                    + "'; MTB test not needed";
+            mtb.setStatus(DiagnosticOrderStatus.CLOSED.name());
+            mtb.setReasonToClose(DiagnosticCloseStage.MTB, reason);
+            mtb.setModifiedBy("SYSTEM");
+            mtb.setProcessed("N");
+            diagnosticOrderRepo.save(mtb);
+            notifyProviderOrderClosed(mtb, reason);
+            logger.info("Cancelled MTB orderId={} (externalOrderId={}) after X-ray orderId={} corrected '{}' -> '{}'",
+                    mtb.getId(), mtb.getExternalOrderId(), xray.getId(), manualSummary, vendorSummary);
+        } catch (Exception e) {
+            logger.error("Failed to cancel MTB order after X-ray orderId={} corrected to '{}': {}",
+                    xray.getId(), vendorSummary, e.getMessage());
+        }
     }
 
     // providerStatus of the order's own test row (X-ray / MTB / MTB_PLUS), kept apart from the order
@@ -883,7 +1004,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     private static boolean sameRifResult(DiagnosticResult stored, DiagnosticPollResult polled) {
         return java.util.Objects.equals(stored.getProviderStatus(), rifStatus(polled))
                 && java.util.Objects.equals(stored.getResultSummary(), blankToNull(polled.getDrugResistanceSummary()))
-                && java.util.Objects.equals(stored.getDrugResistancePresence(), polled.getDrugResistancePresence());
+                && java.util.Objects.equals(stored.getDrugResistancePresence(), polled.getDrugResistancePresence())
+                && (polled.getDrugResistanceDeviceId() == null
+                    || polled.getDrugResistanceDeviceId().equals(stored.getDeviceId()));
     }
 
     private static boolean sameOrderStatus(DiagnosticOrder order, DiagnosticPollResult polled) {
@@ -930,7 +1053,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 pushRetestOrder(order);
             } else {
                 // Also before the asset fetch, for the same reason.
-                pushMtbOrderAfterPositiveXray(order, result.getTbPresence());
+                pushMtbOrderAfterPositiveXray(order, result.getResultSummary());
             }
             result = provider.pollResult(order, true);
             // Only ingest the documents this time — the result/order fields were already saved above
@@ -1022,11 +1145,14 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             markInvalidTrueNatResult(order, pollResult);
             boolean invalid = closeIfInvalidPolledResult(order, pollResult);
             DiagnosticOrderResultDto dto = processResult(order, pollResult, invalid, "SYSTEM");
-            // Same follow-up as the scheduled poll: an X-ray this call completes as TB Presumptive gets
+            // Same follow-up as the scheduled poll: an X-ray this call completes as TB Presumptive / Abnormal gets
             // its MTB order. Only on the transition to COMPLETED — the scheduler skips a completed order,
             // so this is the only chance; re-polling an already completed X-ray creates nothing.
             if (!wasCompleted && DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus())) {
-                pushMtbOrderAfterPositiveXray(order, pollResult.getTbPresence());
+                pushMtbOrderAfterPositiveXray(order, pollResult.getResultSummary());
+            } else if (invalid) {
+                // An "AI Invalid ..." X-ray this call closes is retaken, as on the scheduled poll.
+                pushXrayRetakeAfterInvalid(order, pollResult.getResultSummary());
             }
             return dto;
         });
@@ -1113,6 +1239,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         item.setTbPresence(row.getTbPresence());
         item.setTbConfidence(row.getTbConfidence());
         item.setDrugResistancePresence(row.getDrugResistancePresence());
+        item.setDeviceId(row.getDeviceId());
         return item;
     }
 
@@ -1290,7 +1417,17 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 status, null, mtbSummary, null, null, null, tbPresence, null,
                 TrueNatResultRules.classifyDrugResistance(mdrRifResult), mdrRifResult,
                 invalidRif ? DiagnosticOrderStatus.CLOSED.name() : null);
-        return processResult(order, pollResult, true, actingUserName);
+        DiagnosticOrderResultDto dto = processResult(order, pollResult, true, actingUserName);
+        // Same follow-up as a fetched result: a completed X-ray entered as TB Presumptive / Abnormal gets its
+        // MTB order (an MTB order the app already placed is reused, not duplicated). If the vendor's real
+        // result later differs, the document back-fill places or cancels it (followUpCorrectedXray).
+        if (status == DiagnosticOrderStatus.COMPLETED) {
+            pushMtbOrderAfterPositiveXray(order, mtbSummary);
+        } else if (status == DiagnosticOrderStatus.CLOSED) {
+            // An X-ray entered as "AI Invalid ..." is retaken: a new X-ray order is created.
+            pushXrayRetakeAfterInvalid(order, mtbSummary);
+        }
+        return dto;
     }
 
     private record CloseReason(DiagnosticCloseStage stage, String reason) {
@@ -1381,7 +1518,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         String summary = resultSummary.trim();
         DiagnosticOrderType type = DiagnosticOrderType.fromCode(orderTypeCode);
         if (type == DiagnosticOrderType.XRAY_CHEST) {
-            return XRAY_INVALID_RESULT.equalsIgnoreCase(summary);
+            return isXrayInvalid(summary);
         }
         if (type == DiagnosticOrderType.MTB) {
             return sputumInvalidResult.equalsIgnoreCase(summary);
@@ -1447,33 +1584,101 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         }
     }
 
-    // An X-ray the vendor reports as TB Presumptive (tbPresence true) is followed by an MTB order for
-    // the same patient, created through createAndPushOrderLocked exactly like a push from the app:
-    // same visit lookup, dedup (an MTB order the app already pushed is returned, not duplicated) and
-    // vendor routing (MANUAL_ENTRY when MTB has no vendor). The caller already holds the beneficiary
-    // lock. Never throws — a failure here must not undo the saved X-ray result.
-    private void pushMtbOrderAfterPositiveXray(DiagnosticOrder xray, Boolean tbPresence) {
-        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(xray.getOrderType()) || !Boolean.TRUE.equals(tbPresence)) {
+    // An X-ray the vendor reports as TB Presumptive or Abnormal (any summary starting "Abnormal", e.g.
+    // "Abnormal but not TB Presumptive") is followed by an MTB order for the same patient, created through
+    // createAndPushOrderLocked exactly like a push from the app: same visit lookup, dedup (an MTB order the
+    // app already pushed is returned, not duplicated) and vendor routing (MANUAL_ENTRY when MTB has no
+    // vendor). Callers only pass a completed X-ray's summary. tbPresence is not used: it stays true for
+    // TB Presumptive only. The caller already holds the beneficiary lock. Never throws — a failure here
+    // must not undo the saved X-ray result.
+    private void pushMtbOrderAfterPositiveXray(DiagnosticOrder xray, String xraySummary) {
+        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(xray.getOrderType()) || !xrayNeedsMtb(xraySummary)) {
             return;
         }
         try {
-            DiagnosticOrderRequestDto request = new DiagnosticOrderRequestDto();
-            request.setBeneficiaryId(xray.getBeneficiaryId());
-            request.setOrderType(DiagnosticOrderType.MTB.name());
-            request.setOrderEvent(xray.getOrderEvent());
-            DiagnosticOrderRequestDto.PatientDto patient = new DiagnosticOrderRequestDto.PatientDto();
-            patient.setFirstName(xray.getPatientFirstName());
-            patient.setLastName(xray.getPatientLastName());
-            patient.setDateOfBirth(xray.getPatientDateOfBirth());
-            patient.setSex(xray.getPatientSex());
-            request.setPatient(patient);
-            DiagnosticOrder mtb = createAndPushOrderLocked(request, "SYSTEM");
-            logger.info("MTB order after TB Presumptive X-ray: xrayOrderId={}, mtbOrderId={}, externalOrderId={}, status={}",
-                    xray.getId(), mtb.getId(), mtb.getExternalOrderId(), mtb.getStatus());
+            // One follow-up per X-ray: if its MTB order already exists, in any status, it is left as it is.
+            // In particular one the user CLOSED stays closed when the document back-fill confirms the result
+            // (createAndPushOrderLocked never reuses a CLOSED order, so it would create a new one).
+            Optional<DiagnosticOrder> existing = mtbFollowUpOf(xray);
+            if (existing.isPresent()) {
+                logger.info("MTB order after '{}' X-ray not created: xrayOrderId={} already has mtbOrderId={} (status={})",
+                        xraySummary, xray.getId(), existing.get().getId(), existing.get().getStatus());
+                return;
+            }
+            DiagnosticOrder mtb = createAndPushOrderLocked(followUpRequest(xray, DiagnosticOrderType.MTB), "SYSTEM");
+            logger.info("MTB order after '{}' X-ray: xrayOrderId={}, mtbOrderId={}, externalOrderId={}, status={}",
+                    xraySummary, xray.getId(), mtb.getId(), mtb.getExternalOrderId(), mtb.getStatus());
         } catch (Exception e) {
-            logger.error("Failed to create MTB order after TB Presumptive X-ray, xrayOrderId={}: {}",
-                    xray.getId(), e.getMessage());
+            logger.error("Failed to create MTB order after '{}' X-ray, xrayOrderId={}: {}",
+                    xraySummary, xray.getId(), e.getMessage());
         }
+    }
+
+    // The MTB order that follows this X-ray: the beneficiary's latest MTB order created on/after the X-ray
+    // order, in any status (also CLOSED: a follow-up the user closed is still this X-ray's follow-up).
+    private Optional<DiagnosticOrder> mtbFollowUpOf(DiagnosticOrder xray) {
+        if (xray.getCreatedDate() == null) return Optional.empty();
+        return diagnosticOrderRepo
+                .findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(
+                        xray.getBeneficiaryId(), DiagnosticOrderType.MTB.name())
+                .filter(mtb -> mtb.getCreatedDate() != null && !mtb.getCreatedDate().before(xray.getCreatedDate()));
+    }
+
+    // An invalid X-ray ("AI Invalid ...", entered by hand or fetched) is retaken: its order is CLOSED as before,
+    // and a new X-ray order is created through createAndPushOrderLocked like a push from the app, so it follows
+    // the camp's current X-ray mode (EMRLITE -> pushed, MANUAL -> MANUAL_ENTRY). One retake per invalid X-ray:
+    // if any X-ray order was created after this one, in any status (also one the user closed), nothing is
+    // created. The caller holds the beneficiary lock. Never throws: the saved invalid result must stand.
+    private void pushXrayRetakeAfterInvalid(DiagnosticOrder xray, String xraySummary) {
+        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(xray.getOrderType()) || !isXrayInvalid(xraySummary)) {
+            return;
+        }
+        try {
+            Optional<DiagnosticOrder> newer = diagnosticOrderRepo
+                    .findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(
+                            xray.getBeneficiaryId(), DiagnosticOrderType.XRAY_CHEST.name())
+                    .filter(o -> !o.getId().equals(xray.getId()) && o.getCreatedDate() != null
+                            && xray.getCreatedDate() != null && o.getCreatedDate().after(xray.getCreatedDate()));
+            if (newer.isPresent()) {
+                logger.info("X-ray retake after '{}' not created: xrayOrderId={} already has a newer X-ray orderId={} "
+                        + "(status={})", xraySummary, xray.getId(), newer.get().getId(), newer.get().getStatus());
+                return;
+            }
+            DiagnosticOrder retake = createAndPushOrderLocked(followUpRequest(xray, DiagnosticOrderType.XRAY_CHEST),
+                    "SYSTEM");
+            logger.info("X-ray retake after '{}': invalidOrderId={}, retakeOrderId={}, externalOrderId={}, status={}",
+                    xraySummary, xray.getId(), retake.getId(), retake.getExternalOrderId(), retake.getStatus());
+        } catch (Exception e) {
+            logger.error("Failed to create X-ray retake after '{}', xrayOrderId={}: {}",
+                    xraySummary, xray.getId(), e.getMessage());
+        }
+    }
+
+    // An order request for the same patient as this order (beneficiary, event, patient details).
+    private static DiagnosticOrderRequestDto followUpRequest(DiagnosticOrder from, DiagnosticOrderType orderType) {
+        DiagnosticOrderRequestDto request = new DiagnosticOrderRequestDto();
+        request.setBeneficiaryId(from.getBeneficiaryId());
+        request.setOrderType(orderType.name());
+        request.setOrderEvent(from.getOrderEvent());
+        DiagnosticOrderRequestDto.PatientDto patient = new DiagnosticOrderRequestDto.PatientDto();
+        patient.setFirstName(from.getPatientFirstName());
+        patient.setLastName(from.getPatientLastName());
+        patient.setDateOfBirth(from.getPatientDateOfBirth());
+        patient.setSex(from.getPatientSex());
+        request.setPatient(patient);
+        return request;
+    }
+
+    private static boolean isXrayInvalid(String summary) {
+        String s = blankToNull(summary);
+        return s != null && s.toLowerCase(java.util.Locale.ROOT).startsWith(XRAY_INVALID_PREFIX.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    // X-ray results that call for a sputum (MTB) test: TB Presumptive, or any Abnormal result.
+    private static boolean xrayNeedsMtb(String summary) {
+        String s = blankToNull(summary);
+        return s != null && (XRAY_TB_PRESUMPTIVE.equalsIgnoreCase(s)
+                || s.toLowerCase(java.util.Locale.ROOT).startsWith("abnormal"));
     }
 
     // MTB/MTB_PLUS: an invalid run — the MTB or RIF result "Error-2" — sets the poll result to INVALID.
