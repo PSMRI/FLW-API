@@ -136,19 +136,19 @@ public class User {
     private Boolean gamificationEnabled;
 
     @Expose
-    @Column(name = "badgesMechanics")
+    @Column(name = "badgesEnabled")
     private Boolean badgesMechanics;
 
     @Expose
-    @Column(name = "monthlyRecapMechanics")
+    @Column(name = "RecapMechanicsEnabled")
     private Boolean monthlyRecapMechanics;
 
     @Expose
-    @Column(name = "eveningNotifications")
+    @Column(name = "NotificationEnabled")
     private Boolean eveningNotifications;
 
     @Expose
-    @Column(name = "consistencyDashboard")
+    @Column(name = "consistencyEnabled")
     private Boolean  consistencyDashboard;
 
 

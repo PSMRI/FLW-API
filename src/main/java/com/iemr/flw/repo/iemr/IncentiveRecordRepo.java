@@ -238,8 +238,8 @@ public interface IncentiveRecordRepo extends JpaRepository<IncentiveActivityReco
             "AND record.endDate <= :toDate " +
             "AND (" +
             "     :approvalStatus = 0 " +
-            "     OR (:approvalStatus = 101 AND record.approvalStatus IN (101,105)) " +
-            "     OR (:approvalStatus <> 101 AND record.approvalStatus = :approvalStatus)" +
+            "     OR (:approvalStatus IN (101,105) AND record.approvalStatus IN (101,105)) " +
+            "     OR (:approvalStatus NOT IN (101,105) AND record.approvalStatus = :approvalStatus)" +
             ")")
     Long getDefaultActivityTotalAmountByAsha(
             @Param("ashaId") Integer ashaId,

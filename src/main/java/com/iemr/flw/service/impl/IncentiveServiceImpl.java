@@ -468,97 +468,89 @@ public class IncentiveServiceImpl implements IncentiveService {
         }
         final Set<Long> validIds = validActivityIds;
 
-        if (isCG) {
+        if ("ASHA Supervisor".equalsIgnoreCase(roleName)) {
 
-            if ("ASHA Supervisor".equalsIgnoreCase(roleName)) {
+            if (Integer.valueOf(104).equals(reqStatus)) {
+                records = records.stream()
+                        .filter(r -> validIds.contains(r.getActivityId())
+                                && Boolean.TRUE.equals(r.getIsDefaultActivity())
+                                && Objects.equals(r.getApprovalStatus(), 102))
+                        .collect(Collectors.toList());
+            } else if (Integer.valueOf(102).equals(reqStatus)) {
+                records = records.stream()
+                        .filter(r -> validIds.contains(r.getActivityId())
+                                && Boolean.TRUE.equals(r.getIsDefaultActivity())
+                                && Objects.equals(r.getApprovalStatus(), 102))
+                        .collect(Collectors.toList());
 
-                if (Integer.valueOf(104).equals(reqStatus)) {
-                    records = records.stream()
-                            .filter(r -> validIds.contains(r.getActivityId())
-                                    && Boolean.TRUE.equals(r.getIsDefaultActivity())
-                                    && Objects.equals(r.getApprovalStatus(), 102))
-                            .collect(Collectors.toList());
-                } else if (Integer.valueOf(102).equals(reqStatus)) {
-                    records = records.stream()
-                            .filter(r -> validIds.contains(r.getActivityId())
-                                    && Boolean.TRUE.equals(r.getIsDefaultActivity())
-                                    && Objects.equals(r.getApprovalStatus(), 102))
-                            .collect(Collectors.toList());
-
-                }else {
-                    records = records.stream()
-                            .filter(r -> validIds.contains(r.getActivityId())
-                                    && Boolean.TRUE.equals(r.getIsDefaultActivity()))
-                            .collect(Collectors.toList());
-                }
-
-            } else if ("ANM".equalsIgnoreCase(roleName) || "CHO".equalsIgnoreCase(roleName)) {
-
-                if (Integer.valueOf(102).equals(reqStatus) || Integer.valueOf(105).equals(reqStatus)) {
-
-                    records = records.stream()
-                            .filter(r -> validIds.contains(r.getActivityId()))
-
-                            // default + approved + 102  ->  105
-                            .peek(r -> {
-                                if (Objects.equals(r.getApprovalStatus(), 102)
-                                        && Boolean.TRUE.equals(r.getIsDefaultActivity())
-                                        && Boolean.TRUE.equals(r.getIsApproved())) {
-
-                                    logger.info("Changing record status 102 to 105: id={}, activityId={}",
-                                            r.getId(), r.getActivityId());
-                                    r.setApprovalStatus(105);
-                                }
-                            })
-
-                            .filter(r -> {
-                                boolean isDefault = Boolean.TRUE.equals(r.getIsDefaultActivity());
-                                boolean isClaimed = Boolean.TRUE.equals(r.getIsClaimed());
-                                Integer recStatus = r.getApprovalStatus();
-
-                                if (Integer.valueOf(102).equals(reqStatus)) {
-                                    return (!isDefault && Objects.equals(recStatus, 102) && isClaimed)
-                                            || Objects.equals(recStatus, 105);
-                                }
-
-                                return Objects.equals(recStatus, 101)
-                                        || Objects.equals(recStatus, 105);
-                            })
-                            .collect(Collectors.toList());
-
-                } else if (Integer.valueOf(104).equals(reqStatus)) {
-
-                    records = records.stream()
-                            .filter(r -> validIds.contains(r.getActivityId()))
-                            .filter(r -> {
-                                boolean isDefault = Boolean.TRUE.equals(r.getIsDefaultActivity());
-                                boolean isApproved = Boolean.TRUE.equals(r.getIsApproved());
-
-                                boolean status102 = Objects.equals(r.getApprovalStatus(), 102)
-                                        && (!isDefault || isApproved);
-
-                                boolean status105 = Objects.equals(r.getApprovalStatus(), 105)
-                                        && isDefault;
-
-                                boolean status104 = Objects.equals(r.getApprovalStatus(), 104);
-
-                                return status102 || status105 || status104;
-                            })
-                            .collect(Collectors.toList());
-
-                } else {
-                    records = records.stream()
-                            .filter(r -> validIds.contains(r.getActivityId()))
-                            .collect(Collectors.toList());
-                }
-
-                logger.info("ANM/CHO records after default activity filter: {}", records.size());
+            }else {
+                records = records.stream()
+                        .filter(r -> validIds.contains(r.getActivityId())
+                                && Boolean.TRUE.equals(r.getIsDefaultActivity()))
+                        .collect(Collectors.toList());
             }
 
-        } else {
-            records = records.stream()
-                    .filter(r -> validIds.contains(r.getActivityId()))
-                    .collect(Collectors.toList());
+        } else if ("ANM".equalsIgnoreCase(roleName) || "CHO".equalsIgnoreCase(roleName)) {
+
+            if (Integer.valueOf(102).equals(reqStatus) || Integer.valueOf(105).equals(reqStatus)) {
+
+                records = records.stream()
+                        .filter(r -> validIds.contains(r.getActivityId()))
+
+                        // default + approved + 102  ->  105
+                        .peek(r -> {
+                            if (Objects.equals(r.getApprovalStatus(), 102)
+                                    && Boolean.TRUE.equals(r.getIsDefaultActivity())
+                                    && Boolean.TRUE.equals(r.getIsApproved())) {
+
+                                logger.info("Changing record status 102 to 105: id={}, activityId={}",
+                                        r.getId(), r.getActivityId());
+                                r.setApprovalStatus(105);
+                            }
+                        })
+
+                        .filter(r -> {
+                            boolean isDefault = Boolean.TRUE.equals(r.getIsDefaultActivity());
+                            boolean isClaimed = Boolean.TRUE.equals(r.getIsClaimed());
+                            Integer recStatus = r.getApprovalStatus();
+
+                            if (Integer.valueOf(102).equals(reqStatus)) {
+                                return (!isDefault && Objects.equals(recStatus, 102) && isClaimed)
+                                        || Objects.equals(recStatus, 105);
+                            }
+
+                            return Objects.equals(recStatus, 101)
+                                    || Objects.equals(recStatus, 105);
+                        })
+                        .collect(Collectors.toList());
+
+            } else if (Integer.valueOf(104).equals(reqStatus)) {
+
+                records = records.stream()
+                        .filter(r -> validIds.contains(r.getActivityId()))
+                        .filter(r -> {
+                            boolean isDefault = Boolean.TRUE.equals(r.getIsDefaultActivity());
+                            boolean isApproved = Boolean.TRUE.equals(r.getIsApproved());
+
+                            boolean status102 = Objects.equals(r.getApprovalStatus(), 102)
+                                    && (!isDefault || isApproved);
+
+                            boolean status105 = Objects.equals(r.getApprovalStatus(), 105)
+                                    && isDefault;
+
+                            boolean status104 = Objects.equals(r.getApprovalStatus(), 104);
+
+                            return status102 || status105 || status104;
+                        })
+                        .collect(Collectors.toList());
+
+            } else {
+                records = records.stream()
+                        .filter(r -> validIds.contains(r.getActivityId()))
+                        .collect(Collectors.toList());
+            }
+
+            logger.info("ANM/CHO records after default activity filter: {}", records.size());
         }
 
         Map<Long, List<IncentiveActivityRecord>> grouped =
