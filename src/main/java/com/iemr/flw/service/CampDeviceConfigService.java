@@ -180,9 +180,9 @@ public class CampDeviceConfigService {
      * tablets; a device not sent keeps its mode. Who changed what, and when, is logged.
      */
     public synchronized Map<String, String> save(String xrayMode, String truenatMode, String jwtToken) {
-        String user = resolveUserName(jwtToken);
+        String user = forLog(resolveUserName(jwtToken));
         logger.info("Camp Setup update requested at {} by {}: xrayMode={}, truenatMode={}",
-                LocalDateTime.now(), user, xrayMode, truenatMode);
+                LocalDateTime.now(), user, forLog(xrayMode), forLog(truenatMode));
         try {
             if (!campConfigService.isCampConfigured()) {
                 throw new IllegalStateException("Camp Setup can only be saved on a camp hub (stoptb.van.id is not set)");
@@ -219,7 +219,7 @@ public class CampDeviceConfigService {
             }
             return describe();
         } catch (RuntimeException e) {
-            logger.warn("Camp Setup update by {} rejected: {}", user, e.getMessage());
+            logger.warn("Camp Setup update by {} rejected: {}", user, forLog(e.getMessage()));
             throw e;
         }
     }
@@ -257,7 +257,7 @@ public class CampDeviceConfigService {
             String value = stringRedisTemplate.opsForValue().get(key(device));
             String mode = value == null ? null : value.trim().toUpperCase(Locale.ROOT);
             if (mode != null && !isMode(mode)) {
-                logger.warn("Ignoring malformed Camp Setup in Redis ({}): '{}'", key(device), value);
+                logger.warn("Ignoring malformed Camp Setup in Redis ({}): '{}'", key(device), forLog(value));
                 mode = null;
             }
             if (mode == null) {
@@ -396,6 +396,14 @@ public class CampDeviceConfigService {
         } catch (Exception e) {
             return "unknown";
         }
+    }
+
+    // A request or stored value made safe to log (log injection): line breaks and other control characters
+    // become '_', so a value can't start a forged log line, and it is cut to 100 characters.
+    private static String forLog(String value) {
+        if (value == null) return "null";
+        String clean = value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
+        return clean.length() > 100 ? clean.substring(0, 100) + "..." : clean;
     }
 
     private static String blankToNull(String s) {
