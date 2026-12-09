@@ -30,13 +30,17 @@ public class DiagnosticPollResult {
     // order status above: an MTB test is COMPLETED while the order stays PENDING for its RIF test.
     // Null when the vendor reported none (X-ray, manual entry) — the result row then works it out.
     private String mainStatus;
+    // TrueNat only: the TruelabId the vendor reported for the order's own test (MTB / MTB_PLUS) and for
+    // the MDR RIF test. Null for X-ray, manual entry, or when the vendor sent none.
+    private String mainDeviceId;
+    private String drugResistanceDeviceId;
 
     public DiagnosticPollResult(DiagnosticOrderStatus status, String providerOrderId, String resultSummary,
                                 String rawResponseJson, List<DiagnosticDocumentAsset> assets, String errorMessage,
                                 Boolean tbPresence, Double tbConfidence, Boolean drugResistancePresence,
                                 String drugResistanceSummary) {
         this(status, providerOrderId, resultSummary, rawResponseJson, assets, errorMessage, tbPresence,
-                tbConfidence, drugResistancePresence, drugResistanceSummary, null, null);
+                tbConfidence, drugResistancePresence, drugResistanceSummary, null, null, null, null);
     }
 
     public DiagnosticPollResult(DiagnosticOrderStatus status, String providerOrderId, String resultSummary,
@@ -44,6 +48,6 @@ public class DiagnosticPollResult {
                                 Boolean tbPresence, Double tbConfidence, Boolean drugResistancePresence,
                                 String drugResistanceSummary, String drugResistanceStatus) {
         this(status, providerOrderId, resultSummary, rawResponseJson, assets, errorMessage, tbPresence,
-                tbConfidence, drugResistancePresence, drugResistanceSummary, drugResistanceStatus, null);
+                tbConfidence, drugResistancePresence, drugResistanceSummary, drugResistanceStatus, null, null, null);
     }
 }
