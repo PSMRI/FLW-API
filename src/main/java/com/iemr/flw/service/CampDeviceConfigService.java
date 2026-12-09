@@ -35,12 +35,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * logged, not stored. Each value is cached here once read, so a later Redis outage doesn't change the
  * running mode.
  *
- * At startup, a device with nothing in Redis gets the camp state's default written there: the van's state
- * name (m_van.StateID -> m_state.StateName) in that device's government list
- * (diagnostic.government.xray.states / .truenat.states, e.g. "Rajasthan, Odisha", case ignored)
- * -> MANUAL (government device, results entered by hand); otherwise INTEGRATED (ProRad). The same default
- * applies at runtime if the key is later lost from Redis. The vendor (diagnostic.provider.*) is only looked
- * up once a device's mode is INTEGRATED. The mode only picks the provider for NEW orders: an existing order
+ * A device with nothing in Redis (checked at startup, and again whenever its key is found missing) gets the
+ * camp state's default written there: the van's state name (m_van.StateID -> m_state.StateName) in that
+ * device's government list (diagnostic.government.xray.states / .truenat.states, e.g. "Rajasthan, Odisha",
+ * case ignored) -> MANUAL (government device, results entered by hand); otherwise INTEGRATED (ProRad),
+ * including a van that has no state. The default is only written after the van's m_van row was read: if that
+ * lookup fails (DB error, van not found), nothing is saved, and the next read retries, so a recovered DB
+ * still gives a government camp its MANUAL default. Until then the default applies without being saved.
+ * The vendor (diagnostic.provider.*) is only looked up once a device's mode is INTEGRATED. The mode only picks the provider for NEW orders: an existing order
  * keeps its own.
  *
  * The modes in effect are also logged at most once an hour, when something reads them (new orders, the
@@ -127,26 +129,11 @@ public class CampDeviceConfigService {
         logger.info("Government-device states: X-ray {}, TrueNat {}", governmentXrayStates, governmentTruenatStates);
     }
 
-    /**
-     * At startup, writes the camp state's default to Redis for each device that has nothing saved there, so
-     * the mode in effect is always the one in Redis. setIfAbsent: a mode saved meanwhile is never overwritten.
-     */
+    /** At startup, reads each device's mode, which writes the state default for a device with none saved. */
     @EventListener(ApplicationReadyEvent.class)
     public void seedFromCampState() {
-        if (!campConfigService.isCampConfigured()) return;
         for (Device device : Device.values()) {
-            try {
-                if (saved(device).isPresent()) continue;
-                String mode = stateDefaultMode(device, campStateName());
-                Boolean written = stringRedisTemplate.opsForValue().setIfAbsent(key(device), mode);
-                setCached(device, null); // re-read: another instance may have written first
-                logger.info("Camp Setup {} not in Redis at startup (vanID={}, state={}): {} {}", device.label,
-                        campConfigService.getVanID(), campStateName(), Boolean.TRUE.equals(written)
-                                ? "set to the state default" : "already set meanwhile, state default would be", mode);
-            } catch (Exception e) {
-                logger.warn("Could not seed {} Camp Setup in Redis at startup: {} (the state default applies until"
-                        + " it is saved)", device.label, e.getMessage());
-            }
+            saved(device);
         }
     }
 
@@ -251,7 +238,15 @@ public class CampDeviceConfigService {
     }
 
     private Optional<String> saved(Device device) {
-        Optional<String> c = device == Device.XRAY ? cachedXray : cachedTruenat;
+        Optional<String> c = cached(device);
+        return c != null ? c : loadSaved(device);
+    }
+
+    // Reads the mode from Redis (writing the state default when there is none) and caches it. Synchronized like
+    // save(), so a read that began before a save can't put its older value in the cache after the save has
+    // published the new one: the cache is checked again once the lock is held.
+    private synchronized Optional<String> loadSaved(Device device) {
+        Optional<String> c = cached(device);
         if (c != null) return c;
         // Central (no van) has no Camp Setup: the state default (INTEGRATED) applies there.
         if (!campConfigService.isCampConfigured()) {
@@ -265,12 +260,12 @@ public class CampDeviceConfigService {
                 logger.warn("Ignoring malformed Camp Setup in Redis ({}): '{}'", key(device), value);
                 mode = null;
             }
-            c = Optional.ofNullable(mode);
-            setCached(device, c);
-            if (c.isEmpty()) {
-                logger.warn("No {} Camp Setup in Redis ({}): using the camp state's default until a tablet saves one",
-                        device.label, key(device));
+            if (mode == null) {
+                // Not cached when the default could not be written, so the next call tries again.
+                return seedStateDefault(device);
             }
+            c = Optional.of(mode);
+            setCached(device, c);
             return c;
         } catch (Exception e) {
             // Not cached, so the next call retries Redis.
@@ -278,6 +273,39 @@ public class CampDeviceConfigService {
                     device.label, key(device), e.getMessage());
             return Optional.empty();
         }
+    }
+
+    // No mode in Redis: write the camp state's default (setIfAbsent, so a mode a tablet saved meanwhile is kept)
+    // and cache what Redis then holds. Only after the van's m_van row was read: a failed lookup also gives a
+    // null state, and saving INTEGRATED from it would outlive the DB's recovery for a government camp.
+    private Optional<String> seedStateDefault(Device device) {
+        if (!campConfigService.isVanRead()) {
+            logger.warn("No {} Camp Setup in Redis ({}) and the camp's van could not be read from m_van: not saving"
+                    + " a default; the state default applies unsaved and is retried on the next read",
+                    device.label, key(device));
+            return Optional.empty();
+        }
+        String stateName = campStateName();
+        String mode = stateDefaultMode(device, stateName);
+        Boolean written = stringRedisTemplate.opsForValue().setIfAbsent(key(device), mode);
+        String stored = stringRedisTemplate.opsForValue().get(key(device));
+        String storedMode = stored == null ? null : stored.trim().toUpperCase(Locale.ROOT);
+        if (storedMode == null || !isMode(storedMode)) {
+            // A malformed value already in the key (setIfAbsent can't replace it): the state default applies,
+            // cached as unsaved so Redis isn't re-read on every call; the next Camp Setup save overwrites it.
+            setCached(device, Optional.empty());
+            return Optional.empty();
+        }
+        logger.info("Camp Setup {} not in Redis (vanID={}, state={}): {}", device.label,
+                campConfigService.getVanID(), stateName, Boolean.TRUE.equals(written)
+                        ? "set to the state default " + mode : "already saved meanwhile as " + storedMode);
+        Optional<String> c = Optional.of(storedMode);
+        setCached(device, c);
+        return c;
+    }
+
+    private Optional<String> cached(Device device) {
+        return device == Device.XRAY ? cachedXray : cachedTruenat;
     }
 
     private void setCached(Device device, Optional<String> value) {
