@@ -212,7 +212,13 @@ public class UserServiceImpl implements UserService {
         return ids.stream().map(id -> {
             Object[] row = rows.get(id);
             Object value = row == null || row.length <= column ? null : row[column];
-            return value == null ? "" : value.toString().trim();
+            return value == null ? "" : withoutCommas(value.toString());
         }).collect(Collectors.joining(","));
+    }
+
+    // STOP-716: the app splits these lists on "," and drops the whole list when the counts differ, so a
+    // name such as "ravi medical & general stores," hid every facility. Commas inside a value are removed.
+    private static String withoutCommas(String value) {
+        return value.replace(',', ' ').replaceAll("\\s+", " ").trim();
     }
 }
