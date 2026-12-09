@@ -1635,17 +1635,18 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                      if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())) {
                          if (incentiveIds != null && !incentiveIds.trim().isEmpty()) {
+                             List<Long> ids = Arrays.stream(incentiveIds.split(","))
+                                     .map(String::trim).filter(v -> !v.isEmpty())
+                                     .map(Long::valueOf).collect(Collectors.toList());
 
-                             for (String incentiveId : incentiveIds.split(",")) {
-
-                                 Long id = Long.parseLong(incentiveId.trim());
-
-                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveId(id, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
-
+                             if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveIds(
+                                         ids, ashaId, 105, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
+                             } else if ("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveIds(
+                                         ids, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
                              }
                          }
-
-
                      } else if(ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())){
 
                          if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
@@ -1699,9 +1700,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 boolean isApproved = !approvalStatus.equals(IncentiveApprovalStatus.REJECTED.getCode());
 
                 boolean isFinalApprover =
-                        ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
-                                || (ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())
-                                && "ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName()));
+                        (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
+                                || ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode()))
+                                && "ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName());
 
                 if (isApproved && isFinalApprover) {
                     List<IncentiveActivityRecord> approvedRecords;
