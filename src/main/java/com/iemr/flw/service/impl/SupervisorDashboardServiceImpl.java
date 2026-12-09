@@ -1818,6 +1818,14 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             period.setStart(first.toString());
             period.setEnd(first.withDayOfMonth(first.lengthOfMonth()).toString());
 
+            var employee = employeeMasterRepo.findUserByUserID(supervisorUserId);
+            if (employee == null || employee.getEmployeeID() == null) {
+                logger.error("Employee ID not found for verifier userId {}, payment not triggered for asha {}",
+                        supervisorUserId, ashaId);
+                return;
+            }
+
+
             VerifiedBy verifiedBy = new VerifiedBy();
             verifiedBy.setEmployeeId(employeeMasterRepo.findUserByUserID(supervisorUserId).getEmployeeID());
             verifiedBy.setName(supervisor.getUserName());
