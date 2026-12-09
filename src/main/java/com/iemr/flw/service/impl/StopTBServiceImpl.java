@@ -267,7 +267,12 @@ public class StopTBServiceImpl implements StopTBService {
             screening.setFatigue(getBool(data, "fatigue"));
             screening.setFailureToGainWeight(getBool(data, "failureToGainWeightInChildren"));
             screening.setDecreasedActivityOrPlayfulness(getBool(data, "decreasedActivityOrPlayfulnessInChildren"));
-            screening.setOthers(getBool(data, "otherSymptoms"));
+            Boolean otherSymptoms = getBool(data, "otherSymptoms");
+            screening.setOthers(otherSymptoms);
+            // Details are only kept when "Others" = Yes; older app versions don't send them.
+            screening.setOtherSymptomsDetails(Boolean.TRUE.equals(otherSymptoms)
+                    ? normalizeOtherSymptomsDetails(getString(data, "otherSymptomsDetails"))
+                    : null);
 
             String symptomaticInput = getString(data, "symptomatic");
             if ("Yes".equalsIgnoreCase(symptomaticInput)) {
@@ -375,6 +380,7 @@ public class StopTBServiceImpl implements StopTBService {
         m.put("failureToGainWeightInChildren", s.getFailureToGainWeight());
         m.put("decreasedActivityOrPlayfulnessInChildren", s.getDecreasedActivityOrPlayfulness());
         m.put("otherSymptoms", s.getOthers());
+        m.put("otherSymptomsDetails", s.getOtherSymptomsDetails());
         return m;
     }
 
@@ -396,13 +402,22 @@ public class StopTBServiceImpl implements StopTBService {
 
             // New payload (chiefComplaints[] / prescription.drugs[]): AMRIT standard tables only, with dispensing.
             // tb_stoptb_general_opd is not written; getAll and the Nikshay export read the standard tables.
-            if (data.get("chiefComplaints") instanceof List || data.get("prescription") instanceof Map) {
+            Map<String, Object> prescription = data.get("prescription") instanceof Map
+                    ? (Map<String, Object>) data.get("prescription") : null;
+            if (data.get("chiefComplaints") instanceof List || prescription != null) {
                 if (providerServiceMapID == null) throw new Exception("providerServiceMapID is required");
                 if (createdBy == null || createdBy.isBlank()) throw new Exception("createdBy is required");
                 String submissionId = getString(data, "submissionId");
                 Map<String, Object> previous = stopTBPrescriptionService.findPreviousSubmission(beneficiaryRegID, submissionId);
                 if (previous != null) {
                     results.add(previous);
+                    continue;
+                }
+                // STOP-855: a re-sent OPD that is unchanged (or empty) writes nothing, not even today's visit.
+                Optional<Map<String, Object>> unchanged = stopTBPrescriptionService.findUnchangedOpd(beneficiaryRegID,
+                        providerServiceMapID, toMapList(data.get("chiefComplaints")), prescription);
+                if (unchanged.isPresent()) {
+                    results.add(unchanged.get());
                     continue;
                 }
                 BenVisitDetail visit = tbStopVisitService.getOrCreateVisitForToday(beneficiaryRegID, providerServiceMapID,
@@ -412,9 +427,9 @@ public class StopTBServiceImpl implements StopTBService {
                 result.put("visitCode", visit.getVisitCode());
                 stopTBPrescriptionService.saveChiefComplaints(toMapList(data.get("chiefComplaints")), beneficiaryRegID,
                         visit, createdBy, vanID, parkingPlaceID);
-                if (data.get("prescription") instanceof Map) {
+                if (prescription != null) {
                     result.putAll(stopTBPrescriptionService.prescribeAndDispense(
-                            (Map<String, Object>) data.get("prescription"), beneficiaryRegID, visit, submissionId,
+                            prescription, beneficiaryRegID, visit, submissionId,
                             createdBy, vanID, parkingPlaceID));
                 }
                 results.add(result);
@@ -548,6 +563,12 @@ public class StopTBServiceImpl implements StopTBService {
             diag.setReasonForDenialSputum(getString(data, "reasonForDenialSputum"));
             diag.setReasonForDenialSputumOther(getString(data, "reasonForDenialSputumOther"));
             diag.setSputumSubmittedAt(getString(data, "sputumSubmittedAt"));
+            // The today/yesterday window is enforced in the app: records can sync days after entry.
+            if (Boolean.FALSE.equals(getBool(data, "isSputumCollected"))) {
+                diag.setSputumCollectionDate(null);
+            } else if (data.containsKey("sputumCollectionDate")) {
+                diag.setSputumCollectionDate(getTimestamp(data, "sputumCollectionDate"));
+            }
 
             diag.setIsTruenatConducted(getBool(data, "isTruenatConducted"));
             diag.setReasonNotConductedNaat(getString(data, "reasonNotConductedNaat"));
@@ -661,6 +682,7 @@ public class StopTBServiceImpl implements StopTBService {
         m.put("reasonForDenialSputum", d.getReasonForDenialSputum());
         m.put("reasonForDenialSputumOther", d.getReasonForDenialSputumOther());
         m.put("sputumSubmittedAt", d.getSputumSubmittedAt());
+        m.put("sputumCollectionDate", d.getSputumCollectionDate());
         m.put("isTruenatConducted", d.getIsTruenatConducted());
         m.put("reasonNotConductedNaat", d.getReasonNotConductedNaat());
         m.put("reasonNotConductedNaatOther", d.getReasonNotConductedNaatOther());
@@ -894,6 +916,16 @@ public class StopTBServiceImpl implements StopTBService {
     private String getString(Map<String, Object> m, String key) {
         Object v = m.get(key);
         return v != null ? v.toString() : null;
+    }
+
+    private static final int OTHER_SYMPTOMS_DETAILS_MAX_LENGTH = 200;
+
+    private String normalizeOtherSymptomsDetails(String details) {
+        if (details == null || details.trim().isEmpty()) return null;
+        String trimmed = details.trim();
+        return trimmed.length() > OTHER_SYMPTOMS_DETAILS_MAX_LENGTH
+                ? trimmed.substring(0, OTHER_SYMPTOMS_DETAILS_MAX_LENGTH)
+                : trimmed;
     }
 
     private Long getLong(Map<String, Object> m, String key) {

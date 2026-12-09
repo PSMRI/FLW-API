@@ -37,7 +37,6 @@ public class TBConfirmedCaseServiceImpl implements TBConfirmedCaseService {
 
     private final TBConfirmedTreatmentRepository repository;
     private final FormResponseRepo formResponseRepo;
-    private final DynamicFormRepo dynamicFormRepo;
 
     @Autowired
     private IncentiveLogicService incentiveLogicService;
@@ -64,11 +63,9 @@ public class TBConfirmedCaseServiceImpl implements TBConfirmedCaseService {
     private TbTptFollowUpRepo tbTptFollowUpRepo;
 
     public TBConfirmedCaseServiceImpl(TBConfirmedTreatmentRepository repository,
-                                      FormResponseRepo formResponseRepo,
-                                      DynamicFormRepo dynamicFormRepo) {
+                                      FormResponseRepo formResponseRepo) {
         this.repository = repository;
         this.formResponseRepo = formResponseRepo;
-        this.dynamicFormRepo = dynamicFormRepo;
     }
 
     @Override
@@ -108,6 +105,11 @@ public class TBConfirmedCaseServiceImpl implements TBConfirmedCaseService {
                     entity.setPlaceOfDeath(dto.getPlaceOfDeath());
                     entity.setReasonForDeath(dto.getReasonForDeath());
                     entity.setReasonForNotCompleting(dto.getReasonForNotCompleting());
+                    if (dto.getSideEffects() != null) entity.setSideEffects(joinSideEffects(dto.getSideEffects()));
+                    // older app builds don't send remarks — keep the saved value instead of clearing it
+                    if (dto.getRemarks() != null) {
+                        entity.setRemarks(dto.getRemarks());
+                    }
                     // Stop TB / Nikshay reporting — same gap as tb_suspected: benRegID is computed
                     // above for the visit lookup but was never persisted onto the entity.
                     entity.setBenRegID(beneficiaryRegID);
@@ -689,10 +691,8 @@ public class TBConfirmedCaseServiceImpl implements TBConfirmedCaseService {
         List<Long> benIds = dtoList.stream().map(TBConfirmedCaseDTO::getBenId).collect(Collectors.toList());
         Set<Long> counselledBenIds = Collections.emptySet();
         if (!benIds.isEmpty()) {
-            Optional<DynamicForm> counsellingForm = dynamicFormRepo.findByFormUuid(TbCounsellingV2FormSeeder.FORM_UUID);
-            if (counsellingForm.isPresent()) {
-                counselledBenIds = new HashSet<>(formResponseRepo.findCounselledBenIds(benIds, counsellingForm.get().getFormId(), "COMPLETE"));
-            }
+            counselledBenIds = new HashSet<>(formResponseRepo.findCounselledBenIds(
+                    benIds, TbCounsellingV2FormSeeder.FORM_UUID, "COMPLETE"));
         }
         final Set<Long> counselled = counselledBenIds;
         dtoList.forEach(dto -> dto.setCounselled(counselled.contains(dto.getBenId())));
@@ -729,8 +729,10 @@ public class TBConfirmedCaseServiceImpl implements TBConfirmedCaseService {
         dto.setPlaceOfDeath(entity.getPlaceOfDeath());
         dto.setReasonForDeath(entity.getReasonForDeath());
         dto.setReasonForNotCompleting(entity.getReasonForNotCompleting());
+        dto.setRemarks(entity.getRemarks());
         dto.setUpdateDate(entity.getLastModDate());
         dto.setUpdatedBy(entity.getModifiedBy());
+        dto.setSideEffects(splitSideEffects(entity.getSideEffects()));
 
         return dto;
     }
