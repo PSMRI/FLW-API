@@ -483,6 +483,14 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     // test (resultType = orderType) and, on MTB/MTB_PLUS orders, an MDR_RIF row once RIF data exists.
     private DiagnosticOrderResultDto processResult(DiagnosticOrder order, DiagnosticPollResult pollResult,
                                                    boolean writeBackWhenClosed, String actingUser) throws Exception {
+        return processResult(order, pollResult, writeBackWhenClosed, actingUser, true);
+    }
+
+    // updateReferral = false: the result rows, documents and order are saved, but tb_suspected is not written
+    // (a superseded order's late correction must not overwrite the beneficiary's current referral).
+    private DiagnosticOrderResultDto processResult(DiagnosticOrder order, DiagnosticPollResult pollResult,
+                                                   boolean writeBackWhenClosed, String actingUser,
+                                                   boolean updateReferral) throws Exception {
         Optional<DiagnosticResult> existingMain = mainResult(order);
         Optional<DiagnosticResult> existingRif = rifResult(order);
         boolean hasRif = hasRifData(pollResult);
@@ -558,13 +566,13 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         // tb_suspected straight away too; mdrRifResult follows when RIF is in.
         // An INVALID result is written back too (as the invalid outcome was before); the machine's
         // retest result overwrites it later.
-        if (DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus())
+        if (updateReferral && (DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus())
                 || DiagnosticOrderStatus.INVALID.name().equals(order.getStatus())
                 || (DiagnosticOrderStatus.FAILED.name().equals(order.getStatus()) && main.getResultSummary() != null)
                 || (writeBackWhenClosed && DiagnosticOrderStatus.CLOSED.name().equals(order.getStatus()))
                 || (writeBackWhenClosed && main.getResultSummary() != null
                     && (DiagnosticOrderStatus.MANUAL_ENTRY.name().equals(order.getStatus())
-                        || DiagnosticOrderStatus.PENDING.name().equals(order.getStatus())))) {
+                        || DiagnosticOrderStatus.PENDING.name().equals(order.getStatus()))))) {
             recordTbSuspectedResult(order, main, rif != null ? rif.getResultSummary() : null, dropRif);
         }
 
@@ -867,7 +875,11 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     // is stored. The device the vendor reports (TrueNat TruelabId) is only filled in where none is recorded.
     // The order status is then worked out the same way as for manual entry, and the result row and
     // tb_suspected are rewritten via processResult.
+    // Superseded order (the beneficiary has a newer order of the same type): only this order's result rows and
+    // documents are updated. tb_suspected (one row per beneficiary, holding the newer order's result) and the MTB
+    // follow-ups (which would act on the newer X-ray's MTB order) are left to the newer order.
     private boolean overwriteWithVendorResult(DiagnosticOrder order, DiagnosticPollResult vendor) throws Exception {
+        boolean superseded = isSuperseded(order);
         DiagnosticResult storedMain = mainResult(order).orElse(null);
         DiagnosticResult storedRif = rifResult(order).orElse(null);
         String storedSummary = storedMain != null ? storedMain.getResultSummary() : null;
@@ -903,7 +915,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             // place the MTB order the same as when the vendor's result differs. If the X-ray already has its
             // MTB order (placed for the manual entry, even if since closed), nothing is created.
             // (Only COMPLETED orders reach the document back-fill, so this is a completed X-ray.)
-            if (vendorSummary != null) {
+            if (vendorSummary != null && !superseded) {
                 pushMtbOrderAfterPositiveXray(order, vendorSummary);
             }
             return false;
@@ -952,7 +964,15 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                         + "{} '{}' -> '{}', MDR_RIF '{}' -> '{}', status {} -> {}",
                 order.getId(), order.getExternalOrderId(), order.getOrderType(), storedSummary, summary,
                 storedRifSummary, rifSummary, order.getStatus(), status);
-        processResult(order, merged, true, "SYSTEM");
+        if (superseded) {
+            logger.warn("orderId={} is superseded by a newer {} order for beneficiaryId={}: its result rows are "
+                    + "updated, but tb_suspected and the MTB follow-ups are left to the newer order",
+                    order.getId(), order.getOrderType(), order.getBeneficiaryId());
+        }
+        processResult(order, merged, true, "SYSTEM", !superseded);
+        if (superseded) {
+            return true; // no follow-ups: the newer order decides MTB / retakes
+        }
         if (summaryChanged && status == DiagnosticOrderStatus.COMPLETED) {
             followUpCorrectedXray(order, storedSummary, summary);
         } else if (status == DiagnosticOrderStatus.CLOSED) {
@@ -960,6 +980,16 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             retakeOrKeepRetryable(order, invalidSummary(merged));
         }
         return true;
+    }
+
+    // A newer order of the same test (MTB and MTB_PLUS count as one) exists for this beneficiary, in any status.
+    private boolean isSuperseded(DiagnosticOrder order) {
+        if (order.getCreatedDate() == null) return false;
+        List<String> types = TrueNatResultRules.isTrueNat(order.getOrderType())
+                ? List.of(DiagnosticOrderType.MTB.name(), DiagnosticOrderType.MTB_PLUS.name())
+                : List.of(order.getOrderType());
+        return diagnosticOrderRepo.existsByBeneficiaryIdAndOrderTypeInAndDeletedFalseAndCreatedDateAfter(
+                order.getBeneficiaryId(), types, order.getCreatedDate());
     }
 
     // The vendor's real X-ray result replaced a different manual one. The MTB follow-up goes with it:
