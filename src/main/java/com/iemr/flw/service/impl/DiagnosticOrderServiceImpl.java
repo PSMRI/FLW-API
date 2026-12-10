@@ -88,9 +88,17 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     private static final String SPUTUM_INVALID_POLLED_RESULT = "Error-2";
     private static final String SPUTUM_INVALID_MANUAL_RESULT = "Invalid/Error";
 
-    // This camp's X-ray device, recorded on each X-ray result row. Blank = not configured (left null).
+    // Device IDs recorded on result rows (tb_diagnostic_result.device_id), picked by the order's own mode (see
+    // mainDeviceId / rifDeviceId). Blank = not configured (left null). ProRad TrueNat results carry the
+    // vendor's TruelabId instead.
     @Value("${diagnostic.xray.device-id:}")
-    private String xrayDeviceId;
+    private String xrayDeviceId;            // ProRad (INTEGRATED) X-ray
+
+    @Value("${diagnostic.govt.xray.device-id:}")
+    private String govtXrayDeviceId;        // government (MANUAL) X-ray
+
+    @Value("${diagnostic.govt.truenat.device-id:}")
+    private String govtTruenatDeviceId;     // government (MANUAL) TrueNat, for MTB/MTB_PLUS and their RIF test
 
     @Autowired
     private DiagnosticOrderRepo diagnosticOrderRepo;
@@ -280,7 +288,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         order.setProviderCode(providerCode);
         order.setOrderType(orderType.name());
         order.setExternalOrderId(externalOrderId);
-        boolean noVendor = providerCode == null || providerCode.isBlank();
+        boolean noVendor = !DiagnosticProviderFactory.isVendor(providerCode);
         order.setStatus(noVendor ? DiagnosticOrderStatus.MANUAL_ENTRY.name() : DiagnosticOrderStatus.PENDING.name());
         order.setPatientFirstName(patientFirstName);
         order.setPatientLastName(patientLastName);
@@ -447,7 +455,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     @Override
     public void notifyProviderOrderClosed(DiagnosticOrder order, String reason) {
         String providerCode = order.getProviderCode();
-        if (providerCode == null || providerCode.isBlank()) {
+        if (!DiagnosticProviderFactory.isVendor(providerCode)) {
             return; // no vendor was ever involved (manual-entry order)
         }
         if (order.getPushResponseJson() == null || order.getPushResponseJson().isEmpty()) {
@@ -486,8 +494,10 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         String mainDeviceId = mainDeviceId(order, existingMain, pollResult);
         boolean mainUnchanged = existingMain.isPresent() && sameMainResult(order, existingMain.get(), pollResult)
                 && (mainDeviceId == null || mainDeviceId.equals(existingMain.get().getDeviceId()));
+        String rifDeviceId = rifDeviceId(order, existingRif, pollResult);
         boolean rifUnchanged = !dropRif
-                && (!hasRif || (existingRif.isPresent() && sameRifResult(existingRif.get(), pollResult)));
+                && (!hasRif || (existingRif.isPresent() && sameRifResult(existingRif.get(), pollResult)
+                    && (rifDeviceId == null || rifDeviceId.equals(existingRif.get().getDeviceId()))));
         boolean orderUnchanged = sameOrderStatus(order, pollResult);
         if (mainUnchanged && rifUnchanged && orderUnchanged && !writeBackWhenClosed) {
             ingestAssets(order, pollResult);
@@ -509,7 +519,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             }
             row.setTbPresence(pollResult.getTbPresence());
             row.setTbConfidence(pollResult.getTbConfidence());
-            // Only overwritten with a known device: a manual entry (no device) keeps a recorded one.
+            // mainDeviceId is the recorded device when there is one, so a recorded device is never replaced.
             if (mainDeviceId != null) row.setDeviceId(mainDeviceId);
         });
         DiagnosticResult rif = existingRif.orElse(null);
@@ -518,9 +528,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 row.setProviderStatus(rifStatus(pollResult));
                 row.setResultSummary(blankToNull(pollResult.getDrugResistanceSummary()));
                 row.setDrugResistancePresence(pollResult.getDrugResistancePresence());
-                if (pollResult.getDrugResistanceDeviceId() != null && !isManualModeOrder(order)) {
-                    row.setDeviceId(pollResult.getDrugResistanceDeviceId());
-                }
+                if (rifDeviceId != null) row.setDeviceId(rifDeviceId);
             });
         } else if (dropRif) {
             DiagnosticResult stale = existingRif.get();
@@ -602,24 +610,43 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         }
     }
 
-    // Device for the order's own test row. TrueNat: the TruelabId the vendor reported (null on manual entry).
-    // X-ray: this camp's configured device, kept once recorded so a later config change doesn't rewrite it.
-    // Manual-mode order (no vendor: Camp Setup had the device on MANUAL when it was placed): no device, for
-    // every order type — the result was read off a device this camp doesn't integrate with.
+    // Device for the order's own test row, by the order's own mode (fixed when it was created, so a later Camp
+    // Setup switch doesn't change it), read when the result is saved:
+    //   government (MANUAL) order: X-ray -> diagnostic.govt.xray.device-id; MTB -> diagnostic.govt.truenat.device-id
+    //   ProRad (INTEGRATED) order: X-ray -> diagnostic.xray.device-id; MTB -> the vendor's TruelabId (none when
+    //                              the result is entered by hand and the vendor hasn't sent one)
+    // Once recorded, a device is kept: a later poll, manual entry, vendor result or env change never replaces it.
     String mainDeviceId(DiagnosticOrder order, Optional<DiagnosticResult> existing, DiagnosticPollResult p) {
-        if (isManualModeOrder(order)) return null;
-        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(order.getOrderType())) {
-            return p.getMainDeviceId();
-        }
         String recorded = existing.map(DiagnosticResult::getDeviceId).orElse(null);
-        return recorded != null ? recorded : blankToNull(xrayDeviceId);
+        if (recorded != null) return recorded;
+        boolean xray = DiagnosticOrderType.XRAY_CHEST.name().equals(order.getOrderType());
+        if (isManualModeOrder(order)) {
+            return configuredDeviceId(xray ? govtXrayDeviceId : govtTruenatDeviceId);
+        }
+        return xray ? configuredDeviceId(xrayDeviceId) : blankToNull(p.getMainDeviceId());
     }
 
-    // Placed while Camp Setup had this order type's device on MANUAL: no provider was assigned at creation
-    // (DiagnosticProviderFactory returns null for MANUAL). Decided per order, not by the current Camp Setup,
-    // so a mode switch doesn't change orders already placed.
+    // Device for the RIF row of an MTB/MTB_PLUS order (RIF runs on the same TrueNat), same rules as mainDeviceId:
+    // government order -> diagnostic.govt.truenat.device-id; ProRad order -> the vendor's RIF TruelabId. Kept once
+    // recorded.
+    String rifDeviceId(DiagnosticOrder order, Optional<DiagnosticResult> existing, DiagnosticPollResult p) {
+        String recorded = existing.map(DiagnosticResult::getDeviceId).orElse(null);
+        if (recorded != null) return recorded;
+        return isManualModeOrder(order) ? configuredDeviceId(govtTruenatDeviceId)
+                : blankToNull(p.getDrugResistanceDeviceId());
+    }
+
+    // An env device ID, or null when it isn't set (blank, or a CI placeholder "@env.X@" left unresolved).
+    private static String configuredDeviceId(String value) {
+        String v = blankToNull(value);
+        return v == null || (v.startsWith("@") && v.endsWith("@")) ? null : v;
+    }
+
+    // Placed while Camp Setup had this order type's device on MANUAL: provider GOVERNMENT (no provider on orders
+    // created before GOVERNMENT existed, or with no vendor configured). Decided per order, not by the current
+    // Camp Setup, so a mode switch doesn't change orders already placed.
     static boolean isManualModeOrder(DiagnosticOrder order) {
-        return blankToNull(order.getProviderCode()) == null;
+        return !DiagnosticProviderFactory.isVendor(order.getProviderCode());
     }
 
     // The order's own test row (X-ray, MTB or MTB_PLUS).
@@ -807,19 +834,19 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             } else {
                 logger.info("Vendor returned no documents yet for orderId={}", fresh.getId());
             }
-            boolean overwritten = fresh.getManuallyEnteredBy() != null && overwriteManualResult(fresh, vendor);
+            boolean overwritten = overwriteWithVendorResult(fresh, vendor);
             return gotDocuments || overwritten;
         });
         return received.orElse(false);
     }
 
     // The vendor's result matches the manual one, so nothing is rewritten — only the device that ran each
-    // test (TruelabId) is recorded on its row. tb_suspected is left alone: it holds the beneficiary's latest
+    // test (TruelabId) is recorded on its row, where none is recorded yet (a recorded device is kept). tb_suspected is left alone: it holds the beneficiary's latest
     // referral, which may belong to a newer order. The order is flagged so MMU uploads the rows again.
     private void recordVendorDevices(DiagnosticOrder order, DiagnosticResult main, String mainDeviceId,
                                      DiagnosticResult rif, String rifDeviceId) {
-        boolean mainChanged = setDeviceIfChanged(main, mainDeviceId);
-        boolean rifChanged = setDeviceIfChanged(rif, rifDeviceId);
+        boolean mainChanged = setDeviceIfEmpty(main, mainDeviceId);
+        boolean rifChanged = setDeviceIfEmpty(rif, rifDeviceId);
         if (!mainChanged && !rifChanged) return;
         if (mainChanged) diagnosticResultRepo.save(main);
         if (rifChanged) diagnosticResultRepo.save(rif);
@@ -827,17 +854,20 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         diagnosticOrderRepo.save(order);
     }
 
-    private static boolean setDeviceIfChanged(DiagnosticResult row, String deviceId) {
-        if (row == null || deviceId == null || deviceId.equals(row.getDeviceId())) return false;
+    private static boolean setDeviceIfEmpty(DiagnosticResult row, String deviceId) {
+        if (row == null || deviceId == null || row.getDeviceId() != null) return false;
         row.setDeviceId(deviceId);
         return true;
     }
 
-    // A manually entered result is replaced by the vendor's wherever the vendor has a value and it
-    // differs: the MTB / X-ray result, and the MDR RIF result. A value the vendor doesn't have yet
-    // (e.g. RIF still running) keeps what was entered. The order status is then worked out the same
-    // way as for manual entry, and the result row and tb_suspected are rewritten via processResult.
-    private boolean overwriteManualResult(DiagnosticOrder order, DiagnosticPollResult vendor) throws Exception {
+    // Document back-fill of a COMPLETED order (polled or entered by hand): the stored result is replaced by the
+    // vendor's wherever the vendor sends a value and it differs: the MTB / X-ray result and its status, TB
+    // presence / confidence, and the MDR RIF result and status. Anything the vendor doesn't send (e.g. RIF still
+    // running, a missing confidence, the raw response, manuallyEnteredBy and the other order fields) keeps what
+    // is stored. The device the vendor reports (TrueNat TruelabId) is only filled in where none is recorded.
+    // The order status is then worked out the same way as for manual entry, and the result row and
+    // tb_suspected are rewritten via processResult.
+    private boolean overwriteWithVendorResult(DiagnosticOrder order, DiagnosticPollResult vendor) throws Exception {
         DiagnosticResult storedMain = mainResult(order).orElse(null);
         DiagnosticResult storedRif = rifResult(order).orElse(null);
         String storedSummary = storedMain != null ? storedMain.getResultSummary() : null;
@@ -859,9 +889,16 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         String vendorMainStatus = vendorSummary != null ? vendor.getMainStatus() : null;
         boolean mainStatusChanged = vendorMainStatus != null && !vendorMainStatus.equalsIgnoreCase(
                 storedMain != null && storedMain.getProviderStatus() != null ? storedMain.getProviderStatus() : "");
-        if (!summaryChanged && !rifChanged && !rifStatusChanged && !mainStatusChanged) {
-            recordVendorDevices(order, storedMain, vendorSummary != null ? vendor.getMainDeviceId() : null,
-                    storedRif, vendorRif != null ? vendor.getDrugResistanceDeviceId() : null);
+        boolean presenceChanged = vendor.getTbPresence() != null
+                && !vendor.getTbPresence().equals(storedMain != null ? storedMain.getTbPresence() : null);
+        boolean confidenceChanged = vendor.getTbConfidence() != null
+                && !vendor.getTbConfidence().equals(storedMain != null ? storedMain.getTbConfidence() : null);
+        if (!summaryChanged && !rifChanged && !rifStatusChanged && !mainStatusChanged
+                && !presenceChanged && !confidenceChanged) {
+            // Device-only update (X-ray rows take this camp's configured device, never the vendor's).
+            boolean xray = DiagnosticOrderType.XRAY_CHEST.name().equals(order.getOrderType());
+            recordVendorDevices(order, storedMain, xray ? null : blankToNull(vendor.getMainDeviceId()),
+                    storedRif, blankToNull(vendor.getDrugResistanceDeviceId()));
             // The vendor confirms the manual X-ray result: if it calls for MTB (TB Presumptive / Abnormal),
             // place the MTB order the same as when the vendor's result differs. If the X-ray already has its
             // MTB order (placed for the manual entry, even if since closed), nothing is created.
@@ -873,8 +910,11 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         }
 
         String summary = vendorSummary != null ? vendorSummary : storedSummary;
-        Boolean tbPresence = summaryChanged ? vendor.getTbPresence()
+        // Each field: the vendor's value when it sends one, otherwise what is stored.
+        Boolean tbPresence = vendor.getTbPresence() != null ? vendor.getTbPresence()
                 : (storedMain != null ? storedMain.getTbPresence() : null);
+        Double tbConfidence = vendor.getTbConfidence() != null ? vendor.getTbConfidence()
+                : (storedMain != null ? storedMain.getTbConfidence() : null);
         // The stored RIF is kept only while the MTB result still calls for RIF; once the vendor's MTB
         // isn't positive, a RIF result the vendor didn't send is dropped (processResult invalidates it).
         DiagnosticResult keptRif = rifNoLongerNeeded(order, summary) ? null : storedRif;
@@ -894,18 +934,21 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         boolean trueNat = TrueNatResultRules.isTrueNat(order.getOrderType());
         DiagnosticOrderStatus status = trueNat && DiagnosticOrderStatus.FAILED.equals(vendor.getStatus())
                 ? DiagnosticOrderStatus.FAILED : DiagnosticOrderStatus.COMPLETED;
-        DiagnosticPollResult merged = new DiagnosticPollResult(status, null, summary, null, null, null,
-                tbPresence, null, drugResistance, rifSummary, rifStatus);
+        // The raw response isn't stored from this call (it carries the assets inline): the stored one is kept.
+        String rawResponseJson = storedMain != null ? storedMain.getRawResponseJson() : null;
+        String errorMessage = vendor.getErrorMessage() != null ? vendor.getErrorMessage() : order.getErrorMessage();
+        DiagnosticPollResult merged = new DiagnosticPollResult(status, null, summary, rawResponseJson, null,
+                errorMessage, tbPresence, tbConfidence, drugResistance, rifSummary, rifStatus);
         merged.setMainStatus(vendorMainStatus);
-        // The vendor's devices go with the vendor's results replacing the manual ones.
-        merged.setMainDeviceId(vendorSummary != null ? vendor.getMainDeviceId() : null);
-        merged.setDrugResistanceDeviceId(vendorRif != null ? vendor.getDrugResistanceDeviceId() : null);
+        // The vendor's TrueNat devices; processResult keeps a device already recorded (X-ray uses the env one).
+        merged.setMainDeviceId(blankToNull(vendor.getMainDeviceId()));
+        merged.setDrugResistanceDeviceId(blankToNull(vendor.getDrugResistanceDeviceId()));
         if (status == DiagnosticOrderStatus.COMPLETED && isInvalidPollResult(order, merged)) {
             merged.setStatus(DiagnosticOrderStatus.CLOSED);
         }
         status = merged.getStatus();
 
-        logger.warn("Overwriting manually entered result with vendor's for orderId={} (externalOrderId={}): "
+        logger.warn("Overwriting stored result with vendor's (document back-fill) for orderId={} (externalOrderId={}): "
                         + "{} '{}' -> '{}', MDR_RIF '{}' -> '{}', status {} -> {}",
                 order.getId(), order.getExternalOrderId(), order.getOrderType(), storedSummary, summary,
                 storedRifSummary, rifSummary, order.getStatus(), status);
@@ -1001,9 +1044,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     private static boolean sameRifResult(DiagnosticResult stored, DiagnosticPollResult polled) {
         return java.util.Objects.equals(stored.getProviderStatus(), rifStatus(polled))
                 && java.util.Objects.equals(stored.getResultSummary(), blankToNull(polled.getDrugResistanceSummary()))
-                && java.util.Objects.equals(stored.getDrugResistancePresence(), polled.getDrugResistancePresence())
-                && (polled.getDrugResistanceDeviceId() == null
-                    || polled.getDrugResistanceDeviceId().equals(stored.getDeviceId()));
+                && java.util.Objects.equals(stored.getDrugResistancePresence(), polled.getDrugResistancePresence());
     }
 
     private static boolean sameOrderStatus(DiagnosticOrder order, DiagnosticPollResult polled) {
@@ -1135,6 +1176,10 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             if (order.getManuallyEnteredBy() != null) {
                 throw new IllegalStateException("Cannot poll this order: its result was entered manually by "
                         + order.getManuallyEnteredBy() + " and a vendor poll would overwrite it");
+            }
+            if (isManualModeOrder(order)) {
+                throw new IllegalStateException("Cannot poll this order: it is a government (manual) order, no vendor "
+                        + "is involved — submit the result via manualResult instead");
             }
             DiagnosticProvider provider = providerFactory.getProvider(order.getProviderCode());
             boolean wasCompleted = DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus());
@@ -1314,7 +1359,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     public VendorHealthDto checkVendorHealth(String orderType) throws Exception {
         DiagnosticOrderType type = DiagnosticOrderType.fromCode(orderType);
         String providerCode = providerFactory.getProviderCodeForOrderType(type);
-        boolean isDeviceIntegrated = providerCode != null && !providerCode.isBlank();
+        boolean isDeviceIntegrated = DiagnosticProviderFactory.isVendor(providerCode);
         boolean isConnected = false;
         if (isDeviceIntegrated) {
             try {
