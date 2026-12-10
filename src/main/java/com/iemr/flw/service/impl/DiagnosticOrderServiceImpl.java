@@ -181,17 +181,6 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         }
     }
 
-    // For background work with no caller to retry it (the automatic retest): waits as long as it takes.
-    private <T> T withBeneficiaryLockBlocking(Long beneficiaryId, Callable<T> action) throws Exception {
-        Lock lock = beneficiaryLock(beneficiaryId);
-        lock.lock();
-        try {
-            return action.call();
-        } finally {
-            lock.unlock();
-        }
-    }
-
     // For the poll scheduler: never waits. A busy beneficiary (user push/manual entry in progress) is
     // simply left for the next tick, rather than stalling the single scheduler thread behind it.
     private <T> Optional<T> withBeneficiaryLockIfFree(Long beneficiaryId, Callable<T> action) throws Exception {
@@ -328,7 +317,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     }
 
     // Pushes an already-saved PENDING order to the vendor and saves the outcome — FAILED (with the
-    // error) if the push is rejected or throws. Shared by createAndPushOrder and pushRetestOrder.
+    // error) if the push is rejected or throws.
     private DiagnosticOrder pushToProvider(DiagnosticOrder order, String providerCode) {
         try {
             DiagnosticProvider provider = providerFactory.getProvider(providerCode);
@@ -529,7 +518,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 row.setProviderStatus(rifStatus(pollResult));
                 row.setResultSummary(blankToNull(pollResult.getDrugResistanceSummary()));
                 row.setDrugResistancePresence(pollResult.getDrugResistancePresence());
-                if (pollResult.getDrugResistanceDeviceId() != null) {
+                if (pollResult.getDrugResistanceDeviceId() != null && !isManualModeOrder(order)) {
                     row.setDeviceId(pollResult.getDrugResistanceDeviceId());
                 }
             });
@@ -615,12 +604,22 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
     // Device for the order's own test row. TrueNat: the TruelabId the vendor reported (null on manual entry).
     // X-ray: this camp's configured device, kept once recorded so a later config change doesn't rewrite it.
-    private String mainDeviceId(DiagnosticOrder order, Optional<DiagnosticResult> existing, DiagnosticPollResult p) {
+    // Manual-mode order (no vendor: Camp Setup had the device on MANUAL when it was placed): no device, for
+    // every order type — the result was read off a device this camp doesn't integrate with.
+    String mainDeviceId(DiagnosticOrder order, Optional<DiagnosticResult> existing, DiagnosticPollResult p) {
+        if (isManualModeOrder(order)) return null;
         if (!DiagnosticOrderType.XRAY_CHEST.name().equals(order.getOrderType())) {
             return p.getMainDeviceId();
         }
         String recorded = existing.map(DiagnosticResult::getDeviceId).orElse(null);
         return recorded != null ? recorded : blankToNull(xrayDeviceId);
+    }
+
+    // Placed while Camp Setup had this order type's device on MANUAL: no provider was assigned at creation
+    // (DiagnosticProviderFactory returns null for MANUAL). Decided per order, not by the current Camp Setup,
+    // so a mode switch doesn't change orders already placed.
+    static boolean isManualModeOrder(DiagnosticOrder order) {
+        return blankToNull(order.getProviderCode()) == null;
     }
 
     // The order's own test row (X-ray, MTB or MTB_PLUS).
@@ -915,7 +914,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             followUpCorrectedXray(order, storedSummary, summary);
         } else if (status == DiagnosticOrderStatus.CLOSED) {
             // The vendor's real result is invalid ("AI Invalid ..." X-ray, "Error-2" MTB/RIF): the test is retaken.
-            pushRetakeAfterInvalid(order, invalidSummary(merged));
+            retakeOrKeepRetryable(order, invalidSummary(merged));
         }
         return true;
     }
@@ -1046,8 +1045,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             processResult(order, result, invalid, "SYSTEM");
             if (invalid) {
                 // Before the asset fetch below: if that throws, this CLOSED order is never polled
-                // again, so the retest must already exist by then.
-                pushRetestOrder(order);
+                // again, so the retest must already exist by then. Created in the camp's current mode;
+                // if it can't be created, the order is kept open so the next poll tries again.
+                retakeOrKeepRetryable(order, invalidSummary(result));
             } else {
                 // Also before the asset fetch, for the same reason.
                 pushMtbOrderAfterPositiveXray(order, result.getResultSummary());
@@ -1148,7 +1148,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 pushMtbOrderAfterPositiveXray(order, pollResult.getResultSummary());
             } else if (invalid) {
                 // An invalid result this call closes ("AI Invalid ..." X-ray, "Error-2" MTB/RIF) is retaken.
-                pushRetakeAfterInvalid(order, invalidSummary(pollResult));
+                retakeOrKeepRetryable(order, invalidSummary(pollResult));
             }
             return dto;
         });
@@ -1422,8 +1422,12 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             pushMtbOrderAfterPositiveXray(order, mtbSummary);
         } else if (status == DiagnosticOrderStatus.CLOSED) {
             // An invalid result entered by hand ("AI Invalid ..." X-ray, "Invalid/Error" / "Error-2" MTB or RIF) is
-            // retaken: a new order of the same type is created.
-            pushRetakeAfterInvalid(order, invalidRif ? mdrRifResult : mtbSummary);
+            // retaken: a new order of the same type is created. Nothing polls this order to retry a failure, so
+            // the user is told: the result stays saved (CLOSED) and a new order can be pushed from the app.
+            if (!pushRetakeAfterInvalid(order, invalidRif ? mdrRifResult : mtbSummary)) {
+                throw new IllegalStateException("The " + order.getOrderType() + " result was saved, but its retest order "
+                        + "could not be created. Push a new " + order.getOrderType() + " order for this beneficiary.");
+            }
         }
         return dto;
     }
@@ -1529,64 +1533,6 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         return false;
     }
 
-    // Automatic retest after a polled invalid outcome: a brand new PENDING row copying the closed
-    // order's beneficiary, visit, vendor and patient details, with only a fresh externalOrderId,
-    // pushed to the vendor straight away. Never throws — a failure here must not undo the close.
-    private void pushRetestOrder(DiagnosticOrder closed) {
-        try {
-            withBeneficiaryLockBlocking(closed.getBeneficiaryId(), () -> {
-                pushRetestOrderLocked(closed);
-                return null;
-            });
-        } catch (Exception e) {
-            logger.error("Failed to create retest order after invalid result, closedOrderId={}: {}",
-                    closed.getId(), e.getMessage());
-        }
-    }
-
-    private void pushRetestOrderLocked(DiagnosticOrder closed) {
-        // A user push may have created a fresh order for this beneficiary+orderType after this one was
-        // closed — the retest would then put the same patient on the vendor twice, so skip it.
-        Optional<DiagnosticOrder> latest = diagnosticOrderRepo
-                .findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(
-                        closed.getBeneficiaryId(), closed.getOrderType());
-        if (latest.isPresent() && !latest.get().getId().equals(closed.getId())
-                && BLOCKING_STATUSES.contains(latest.get().getStatus())) {
-            logger.info("Retest skipped for closedOrderId={}: newer order id={} (status={}) already exists",
-                    closed.getId(), latest.get().getId(), latest.get().getStatus());
-            return;
-        }
-        try {
-            DiagnosticOrder retest = new DiagnosticOrder();
-            retest.setVanID(closed.getVanID());
-            retest.setParkingPlaceID(closed.getParkingPlaceID());
-            retest.setOrderEvent(closed.getOrderEvent());
-            retest.setBeneficiaryId(closed.getBeneficiaryId());
-            retest.setVisitCode(closed.getVisitCode());
-            retest.setProviderServiceName(closed.getProviderServiceName());
-            retest.setProviderCode(closed.getProviderCode());
-            retest.setOrderType(closed.getOrderType());
-            retest.setExternalOrderId(String.format("%s-%d-%s", UUID.randomUUID(), closed.getVisitCode(),
-                    closed.getOrderType()));
-            retest.setStatus(DiagnosticOrderStatus.PENDING.name());
-            retest.setPatientFirstName(closed.getPatientFirstName());
-            retest.setPatientLastName(closed.getPatientLastName());
-            retest.setPatientDateOfBirth(closed.getPatientDateOfBirth());
-            retest.setPatientSex(closed.getPatientSex());
-            retest.setCreatedBy("SYSTEM");
-            retest.setModifiedBy("SYSTEM");
-            // Same as a user-created order: vanSerialNo is set before the vendor push, not after it.
-            retest = diagnosticOrderRepo.saveWithVanSerialNo(retest);
-            retest = pushToProvider(retest, closed.getProviderCode());
-            logger.info("Retest order created after invalid result: closedOrderId={}, retestOrderId={}, "
-                            + "externalOrderId={}, status={}", closed.getId(), retest.getId(), retest.getExternalOrderId(),
-                    retest.getStatus());
-        } catch (Exception e) {
-            logger.error("Failed to create retest order after invalid result, closedOrderId={}: {}",
-                    closed.getId(), e.getMessage());
-        }
-    }
-
     // An X-ray the vendor reports as TB Presumptive or Abnormal (any summary starting "Abnormal", e.g.
     // "Abnormal but not TB Presumptive") is followed by an MTB order for the same patient, created through
     // createAndPushOrderLocked exactly like a push from the app: same visit lookup, dedup (an MTB order the
@@ -1636,11 +1582,12 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     //                invalid RIF is retested with a new MTB order: RIF is run on the MTB order's sample)
     // Callers only call it for an order they just CLOSED for an invalid result; summary is only logged.
     // One retake per invalid order: if an order of that type was created after this one, in any status (also one
-    // the user closed), nothing is created. The scheduled poll uses pushRetestOrder instead (same vendor).
+    // the user closed), nothing is created. Returns false only when the retake could not be created (the
+    // caller keeps the work retryable); true when it was created or isn't needed.
     // The caller holds the beneficiary lock. Never throws: the saved invalid result must stand.
-    private void pushRetakeAfterInvalid(DiagnosticOrder invalid, String summary) {
+    private boolean pushRetakeAfterInvalid(DiagnosticOrder invalid, String summary) {
         if (!DiagnosticOrderStatus.CLOSED.name().equals(invalid.getStatus())) {
-            return;
+            return true;
         }
         DiagnosticOrderType type = DiagnosticOrderType.fromCode(invalid.getOrderType());
         try {
@@ -1652,14 +1599,36 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             if (newer.isPresent()) {
                 logger.info("{} retake after '{}' not created: orderId={} already has a newer {} orderId={} (status={})",
                         type, summary, invalid.getId(), type, newer.get().getId(), newer.get().getStatus());
-                return;
+                return true;
             }
             DiagnosticOrder retake = createAndPushOrderLocked(followUpRequest(invalid, type), "SYSTEM");
             logger.info("{} retake after '{}': invalidOrderId={}, retakeOrderId={}, externalOrderId={}, status={}",
                     type, summary, invalid.getId(), retake.getId(), retake.getExternalOrderId(), retake.getStatus());
+            return true;
         } catch (Exception e) {
             logger.error("Failed to create {} retake after '{}', orderId={}: {}",
                     type, summary, invalid.getId(), e.getMessage());
+            return false;
+        }
+    }
+
+    // A vendor order just CLOSED for an invalid result gets its retake; if that fails (e.g. a DB error), the
+    // order is put back in a status its scheduler polls (TrueNat INVALID, X-ray PENDING), with the invalid result
+    // kept. The next poll returns the same invalid result, closes the order again and retries the retake, so a
+    // transient failure doesn't lose it. The caller holds the beneficiary lock.
+    private void retakeOrKeepRetryable(DiagnosticOrder order, String summary) {
+        if (pushRetakeAfterInvalid(order, summary)) return;
+        DiagnosticOrderStatus retry = TrueNatResultRules.isTrueNat(order.getOrderType())
+                ? DiagnosticOrderStatus.INVALID : DiagnosticOrderStatus.PENDING;
+        try {
+            order.setStatus(retry.name());
+            order.setErrorMessage("Invalid result '" + summary + "': retest order not created yet, retried on the next poll");
+            order.setModifiedBy("SYSTEM");
+            order.setProcessed("N");
+            diagnosticOrderRepo.save(order);
+            logger.warn("Retake for orderId={} not created: kept {} so the next poll retries it", order.getId(), retry);
+        } catch (Exception e) {
+            logger.error("Could not keep orderId={} open for a retake retry: {}", order.getId(), e.getMessage());
         }
     }
 
