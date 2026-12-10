@@ -887,9 +887,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 : vendorRif != null ? DiagnosticOrderStatus.COMPLETED.name()
                 : (keptRif != null ? keptRif.getProviderStatus() : null);
 
-        // Same rules as the poll. A test the vendor reports FAILED makes the order FAILED; an invalid
-        // vendor MTB/RIF result ("Error-2") makes it INVALID, so the poll resumes and picks up the
-        // machine's retest; any other invalid result (X-ray, a manual "Invalid/Error" kept) closes it.
+        // Same rules as the poll. A test the vendor reports FAILED makes the order FAILED; an invalid result
+        // (X-ray "AI Invalid ...", MTB or RIF "Error-2" / "Invalid/Error") closes it and the test is retaken on a
+        // new order.
         // Otherwise it stays COMPLETED: a positive MTB with no RIF yet is picked up again by the
         // back-fill until the vendor's RIF report arrives.
         boolean trueNat = TrueNatResultRules.isTrueNat(order.getOrderType());
@@ -901,9 +901,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         // The vendor's devices go with the vendor's results replacing the manual ones.
         merged.setMainDeviceId(vendorSummary != null ? vendor.getMainDeviceId() : null);
         merged.setDrugResistanceDeviceId(vendorRif != null ? vendor.getDrugResistanceDeviceId() : null);
-        if (!markInvalidTrueNatResult(order, merged) && status == DiagnosticOrderStatus.COMPLETED
-                && (isInvalidResult(order.getOrderType(), summary, SPUTUM_INVALID_POLLED_RESULT)
-                    || isInvalidResult(order.getOrderType(), summary, SPUTUM_INVALID_MANUAL_RESULT))) {
+        if (status == DiagnosticOrderStatus.COMPLETED && isInvalidPollResult(order, merged)) {
             merged.setStatus(DiagnosticOrderStatus.CLOSED);
         }
         status = merged.getStatus();
@@ -915,9 +913,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         processResult(order, merged, true, "SYSTEM");
         if (summaryChanged && status == DiagnosticOrderStatus.COMPLETED) {
             followUpCorrectedXray(order, storedSummary, summary);
-        } else if (summaryChanged && status == DiagnosticOrderStatus.CLOSED) {
-            // The vendor's real X-ray result is "AI Invalid ...": the X-ray is retaken.
-            pushXrayRetakeAfterInvalid(order, summary);
+        } else if (status == DiagnosticOrderStatus.CLOSED) {
+            // The vendor's real result is invalid ("AI Invalid ..." X-ray, "Error-2" MTB/RIF): the test is retaken.
+            pushRetakeAfterInvalid(order, invalidSummary(merged));
         }
         return true;
     }
@@ -1038,14 +1036,13 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         }
         DiagnosticProvider provider = providerFactory.getProvider(order.getProviderCode());
         DiagnosticPollResult result = keepManualWhereVendorEmpty(order, provider.pollResult(order, false));
-        // An invalid MTB/RIF run is retested by the machine on this same order: INVALID, saved below via
-        // processResult like any open status, and polled on — no close, no retest order, no reports yet.
-        markInvalidTrueNatResult(order, result);
-        if (DiagnosticOrderStatus.COMPLETED.equals(result.getStatus())) {
+        // An invalid result (X-ray "AI Invalid ...", MTB or RIF "Error-2") closes the order here, and a retest
+        // order is created below; an invalid RIF result can come while the order is still open.
+        boolean invalid = closeIfInvalidPolledResult(order, result);
+        if (invalid || DiagnosticOrderStatus.COMPLETED.equals(result.getStatus())) {
             // Save as COMPLETED (or CLOSED for an invalid outcome) now, without assets, so a failure
             // fetching/ingesting assets below doesn't also lose the already-confirmed status (see
             // pollSingle's catch).
-            boolean invalid = closeIfInvalidPolledResult(order, result);
             processResult(order, result, invalid, "SYSTEM");
             if (invalid) {
                 // Before the asset fetch below: if that throws, this CLOSED order is never polled
@@ -1142,7 +1139,6 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             DiagnosticProvider provider = providerFactory.getProvider(order.getProviderCode());
             boolean wasCompleted = DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus());
             DiagnosticPollResult pollResult = provider.pollResult(order, true);
-            markInvalidTrueNatResult(order, pollResult);
             boolean invalid = closeIfInvalidPolledResult(order, pollResult);
             DiagnosticOrderResultDto dto = processResult(order, pollResult, invalid, "SYSTEM");
             // Same follow-up as the scheduled poll: an X-ray this call completes as TB Presumptive / Abnormal gets
@@ -1151,8 +1147,8 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             if (!wasCompleted && DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus())) {
                 pushMtbOrderAfterPositiveXray(order, pollResult.getResultSummary());
             } else if (invalid) {
-                // An "AI Invalid ..." X-ray this call closes is retaken, as on the scheduled poll.
-                pushXrayRetakeAfterInvalid(order, pollResult.getResultSummary());
+                // An invalid result this call closes ("AI Invalid ..." X-ray, "Error-2" MTB/RIF) is retaken.
+                pushRetakeAfterInvalid(order, invalidSummary(pollResult));
             }
             return dto;
         });
@@ -1401,7 +1397,8 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         // the order is CLOSED (the MTB row keeps its result, the RIF row records the invalid value).
         boolean invalidRif = isInvalidRifResult(mdrRifResult);
         DiagnosticOrderStatus status;
-        if (isInvalidResult(order.getOrderType(), mtbSummary, SPUTUM_INVALID_MANUAL_RESULT) || invalidRif) {
+        if (isInvalidResult(order.getOrderType(), mtbSummary, SPUTUM_INVALID_MANUAL_RESULT)
+                || isInvalidResult(order.getOrderType(), mtbSummary, SPUTUM_INVALID_POLLED_RESULT) || invalidRif) {
             status = DiagnosticOrderStatus.CLOSED;
         } else if (trueNat && mdrRifResult == null && TrueNatResultRules.needsMdrRif(mtbSummary)) {
             status = order.getProviderOrderId() != null ? DiagnosticOrderStatus.PENDING : DiagnosticOrderStatus.MANUAL_ENTRY;
@@ -1424,8 +1421,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         if (status == DiagnosticOrderStatus.COMPLETED) {
             pushMtbOrderAfterPositiveXray(order, mtbSummary);
         } else if (status == DiagnosticOrderStatus.CLOSED) {
-            // An X-ray entered as "AI Invalid ..." is retaken: a new X-ray order is created.
-            pushXrayRetakeAfterInvalid(order, mtbSummary);
+            // An invalid result entered by hand ("AI Invalid ..." X-ray, "Invalid/Error" / "Error-2" MTB or RIF) is
+            // retaken: a new order of the same type is created.
+            pushRetakeAfterInvalid(order, invalidRif ? mdrRifResult : mtbSummary);
         }
         return dto;
     }
@@ -1501,14 +1499,19 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
-    // sputumInvalidResult differs by source: SPUTUM_INVALID_POLLED_RESULT for vendor polls,
-    // SPUTUM_INVALID_MANUAL_RESULT for manual entry. The X-ray value is the same for both.
     // isInvalidResult goes by order type, so it can't judge a RIF value: an invalid RIF result is the
-    // manual "Invalid/Error" or the vendor's "Error-2".
+    // manual "Invalid/Error" or the vendor's "Error-2 ..." (isSputumInvalid, the same as for MTB). Its
+    // sputumInvalidResult argument is no longer used: an MTB result is invalid with either value.
     private static boolean isInvalidRifResult(String rifResult) {
-        String rif = blankToNull(rifResult);
-        return rif != null && (SPUTUM_INVALID_MANUAL_RESULT.equalsIgnoreCase(rif)
-                || SPUTUM_INVALID_POLLED_RESULT.equalsIgnoreCase(rif));
+        return isSputumInvalid(rifResult);
+    }
+
+    // An invalid MTB or RIF run: the vendor's "Error-2" (any text starting with it, e.g. "Error-2 ...") or the
+    // manual "Invalid/Error"; case ignored.
+    private static boolean isSputumInvalid(String result) {
+        String r = blankToNull(result);
+        return r != null && (SPUTUM_INVALID_MANUAL_RESULT.equalsIgnoreCase(r)
+                || r.toLowerCase(java.util.Locale.ROOT).startsWith(SPUTUM_INVALID_POLLED_RESULT.toLowerCase(java.util.Locale.ROOT)));
     }
 
     private static boolean isInvalidResult(String orderTypeCode, String resultSummary, String sputumInvalidResult) {
@@ -1520,8 +1523,8 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         if (type == DiagnosticOrderType.XRAY_CHEST) {
             return isXrayInvalid(summary);
         }
-        if (type == DiagnosticOrderType.MTB) {
-            return sputumInvalidResult.equalsIgnoreCase(summary);
+        if (type == DiagnosticOrderType.MTB || type == DiagnosticOrderType.MTB_PLUS) {
+            return isSputumInvalid(summary);
         }
         return false;
     }
@@ -1624,33 +1627,39 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 .filter(mtb -> mtb.getCreatedDate() != null && !mtb.getCreatedDate().before(xray.getCreatedDate()));
     }
 
-    // An invalid X-ray ("AI Invalid ...", entered by hand or fetched) is retaken: its order is CLOSED as before,
-    // and a new X-ray order is created through createAndPushOrderLocked like a push from the app, so it follows
-    // the camp's current X-ray mode (EMRLITE -> pushed, MANUAL -> MANUAL_ENTRY). One retake per invalid X-ray:
-    // if any X-ray order was created after this one, in any status (also one the user closed), nothing is
-    // created. The caller holds the beneficiary lock. Never throws: the saved invalid result must stand.
-    private void pushXrayRetakeAfterInvalid(DiagnosticOrder xray, String xraySummary) {
-        if (!DiagnosticOrderType.XRAY_CHEST.name().equals(xray.getOrderType()) || !isXrayInvalid(xraySummary)) {
+    // An invalid test, entered by hand or fetched (manual result, manual poll, document back-fill), is retaken:
+    // its order is CLOSED as before, and a new order of the same type is created through
+    // createAndPushOrderLocked like a push from the app, so it follows the camp's current mode for that device
+    // (EMRLITE -> pushed, MANUAL -> MANUAL_ENTRY). Invalid results:
+    //   X-ray        "AI Invalid ..."
+    //   MTB/MTB_PLUS "Error-2 ..." (vendor) or "Invalid/Error" (manual), as the MTB or as the RIF result (an
+    //                invalid RIF is retested with a new MTB order: RIF is run on the MTB order's sample)
+    // Callers only call it for an order they just CLOSED for an invalid result; summary is only logged.
+    // One retake per invalid order: if an order of that type was created after this one, in any status (also one
+    // the user closed), nothing is created. The scheduled poll uses pushRetestOrder instead (same vendor).
+    // The caller holds the beneficiary lock. Never throws: the saved invalid result must stand.
+    private void pushRetakeAfterInvalid(DiagnosticOrder invalid, String summary) {
+        if (!DiagnosticOrderStatus.CLOSED.name().equals(invalid.getStatus())) {
             return;
         }
+        DiagnosticOrderType type = DiagnosticOrderType.fromCode(invalid.getOrderType());
         try {
             Optional<DiagnosticOrder> newer = diagnosticOrderRepo
                     .findFirstByBeneficiaryIdAndOrderTypeAndDeletedFalseOrderByCreatedDateDesc(
-                            xray.getBeneficiaryId(), DiagnosticOrderType.XRAY_CHEST.name())
-                    .filter(o -> !o.getId().equals(xray.getId()) && o.getCreatedDate() != null
-                            && xray.getCreatedDate() != null && o.getCreatedDate().after(xray.getCreatedDate()));
+                            invalid.getBeneficiaryId(), type.name())
+                    .filter(o -> !o.getId().equals(invalid.getId()) && o.getCreatedDate() != null
+                            && invalid.getCreatedDate() != null && o.getCreatedDate().after(invalid.getCreatedDate()));
             if (newer.isPresent()) {
-                logger.info("X-ray retake after '{}' not created: xrayOrderId={} already has a newer X-ray orderId={} "
-                        + "(status={})", xraySummary, xray.getId(), newer.get().getId(), newer.get().getStatus());
+                logger.info("{} retake after '{}' not created: orderId={} already has a newer {} orderId={} (status={})",
+                        type, summary, invalid.getId(), type, newer.get().getId(), newer.get().getStatus());
                 return;
             }
-            DiagnosticOrder retake = createAndPushOrderLocked(followUpRequest(xray, DiagnosticOrderType.XRAY_CHEST),
-                    "SYSTEM");
-            logger.info("X-ray retake after '{}': invalidOrderId={}, retakeOrderId={}, externalOrderId={}, status={}",
-                    xraySummary, xray.getId(), retake.getId(), retake.getExternalOrderId(), retake.getStatus());
+            DiagnosticOrder retake = createAndPushOrderLocked(followUpRequest(invalid, type), "SYSTEM");
+            logger.info("{} retake after '{}': invalidOrderId={}, retakeOrderId={}, externalOrderId={}, status={}",
+                    type, summary, invalid.getId(), retake.getId(), retake.getExternalOrderId(), retake.getStatus());
         } catch (Exception e) {
-            logger.error("Failed to create X-ray retake after '{}', xrayOrderId={}: {}",
-                    xraySummary, xray.getId(), e.getMessage());
+            logger.error("Failed to create {} retake after '{}', orderId={}: {}",
+                    type, summary, invalid.getId(), e.getMessage());
         }
     }
 
@@ -1681,39 +1690,35 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 || s.toLowerCase(java.util.Locale.ROOT).startsWith("abnormal"));
     }
 
-    // MTB/MTB_PLUS: an invalid run — the MTB or RIF result "Error-2" — sets the poll result to INVALID.
-    // The machine retests the same order by itself, so it is polled on rather than closed. A test the
-    // vendor reports FAILED is not invalid: the order stays FAILED, as the vendor reported it.
-    // "Indeterminate" is a real RIF result, not an error. Returns true when it changed the status.
-    private static boolean markInvalidTrueNatResult(DiagnosticOrder order, DiagnosticPollResult result) {
-        if (result == null || !TrueNatResultRules.isTrueNat(order.getOrderType())
-                || DiagnosticOrderStatus.FAILED.equals(result.getStatus())) {
+    // A vendor poll with an invalid outcome is downgraded to CLOSED in place, and the caller creates a retest:
+    //   X-ray        COMPLETED with "AI Invalid ..."
+    //   MTB/MTB_PLUS COMPLETED with an MTB "Error-2 ...", or an RIF "Error-2 ..." in any open status (RIF can
+    //                fail after a positive MTB while the order is still open)
+    // A test the vendor reports FAILED is not invalid: the order stays FAILED, as the vendor reported it.
+    // "Indeterminate" is a real RIF result, not an error. Returns true when it closed the result, so the
+    // caller still writes it back to tb_suspected.
+    private static boolean closeIfInvalidPolledResult(DiagnosticOrder order, DiagnosticPollResult result) {
+        if (result == null || result.getStatus() == null || DiagnosticOrderStatus.FAILED.equals(result.getStatus())) {
             return false;
         }
-        String mtb = blankToNull(result.getResultSummary());
-        String rif = blankToNull(result.getDrugResistanceSummary());
-        boolean invalid = (DiagnosticOrderStatus.COMPLETED.equals(result.getStatus())
-                        && SPUTUM_INVALID_POLLED_RESULT.equalsIgnoreCase(mtb == null ? "" : mtb))
-                || SPUTUM_INVALID_POLLED_RESULT.equalsIgnoreCase(rif == null ? "" : rif);
-        if (invalid) {
-            result.setStatus(DiagnosticOrderStatus.INVALID);
-            // Only the test that failed is INVALID: an invalid MTB run marks its own row; with a RIF
-            // error the MTB row keeps its (valid) status and the RIF row the vendor's RIF status.
-            if (SPUTUM_INVALID_POLLED_RESULT.equalsIgnoreCase(mtb == null ? "" : mtb)) {
-                result.setMainStatus(DiagnosticOrderStatus.INVALID.name());
-            }
-        }
-        return invalid;
-    }
-
-    // A vendor poll that COMPLETED with an invalid outcome is downgraded to CLOSED in place.
-    // Returns true when that happened, so the caller still writes the result back to tb_suspected.
-    private static boolean closeIfInvalidPolledResult(DiagnosticOrder order, DiagnosticPollResult result) {
-        if (DiagnosticOrderStatus.COMPLETED.equals(result.getStatus())
-                && isInvalidResult(order.getOrderType(), result.getResultSummary(), SPUTUM_INVALID_POLLED_RESULT)) {
+        if (isInvalidPollResult(order, result)) {
             result.setStatus(DiagnosticOrderStatus.CLOSED);
             return true;
         }
         return false;
+    }
+
+    private static boolean isInvalidPollResult(DiagnosticOrder order, DiagnosticPollResult result) {
+        boolean completed = DiagnosticOrderStatus.COMPLETED.equals(result.getStatus());
+        if (completed && isInvalidResult(order.getOrderType(), result.getResultSummary(), SPUTUM_INVALID_POLLED_RESULT)) {
+            return true;
+        }
+        return TrueNatResultRules.isTrueNat(order.getOrderType()) && isSputumInvalid(result.getDrugResistanceSummary());
+    }
+
+    // The invalid value that closed a poll result (for logs): the main result if invalid, else the RIF result.
+    private static String invalidSummary(DiagnosticPollResult result) {
+        String main = result.getResultSummary();
+        return isSputumInvalid(main) || isXrayInvalid(main) ? main : result.getDrugResistanceSummary();
     }
 }
