@@ -2,6 +2,7 @@ package com.iemr.flw.service;
 
 import com.iemr.flw.domain.iemr.User;
 import com.iemr.flw.masterEnum.CampDeviceMode;
+import com.iemr.flw.masterEnum.DiagnosticProviderCode;
 import com.iemr.flw.masterEnum.DiagnosticOrderType;
 import com.iemr.flw.repo.iemr.EmployeeMasterRepo;
 import com.iemr.flw.utils.JwtUtil;
@@ -42,8 +43,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * including a van that has no state. The default is only written after the van's m_van row was read: if that
  * lookup fails (DB error, van not found), nothing is saved, and the next read retries, so a recovered DB
  * still gives a government camp its MANUAL default. Until then the default applies without being saved.
- * The vendor (diagnostic.provider.*) is only looked up once a device's mode is INTEGRATED. The mode only picks the provider for NEW orders: an existing order
- * keeps its own.
+ * The mode picks the provider for NEW orders: INTEGRATED -> the vendor in diagnostic.provider.xray / .truenat
+ * (e.g. EMRLITE), MANUAL -> GOVERNMENT. On central (no van) it is always GOVERNMENT: orders are never pushed to the vendor from central. An existing order
+ * keeps its own provider.
  *
  * The modes in effect are also logged at most once an hour, when something reads them (new orders, the
  * Camp Setup GET): no scheduler, so nothing is logged while the hub is idle.
@@ -82,11 +84,11 @@ public class CampDeviceConfigService {
     private record DeviceMode(String mode, String source) {
     }
 
-    // The vendor an INTEGRATED device uses; blank = no vendor on this hub (only MANUAL is possible).
-    @Value("${diagnostic.provider.xray}")
+    // The vendor a device uses while it is INTEGRATED; blank = no vendor on this hub (INTEGRATED can't be saved).
+    @Value("${diagnostic.provider.xray:}")
     private String xrayProviderCode;
 
-    @Value("${diagnostic.provider.truenat}")
+    @Value("${diagnostic.provider.truenat:}")
     private String truenatProviderCode;
 
     // Names of the states (comma-separated, as in m_state.StateName, e.g. "Rajasthan, Odisha, Punjab") whose
@@ -138,17 +140,23 @@ public class CampDeviceConfigService {
     }
 
     /**
-     * Provider code for a new order of this type: null when that device runs MANUAL. The vendor is only read
-     * when the mode is INTEGRATED.
+     * Provider code for a new order of this type, by the Camp Setup mode in Redis: INTEGRATED -> the env vendor
+     * (diagnostic.provider.xray / .truenat, e.g. EMRLITE), MANUAL -> GOVERNMENT (government device, results entered
+     * by hand). The env vendor is only read when the mode is INTEGRATED. Central (no van): always GOVERNMENT.
+     * INTEGRATED with no env vendor (e.g. the state default on a hub without one) also gives GOVERNMENT.
      */
     public String providerCodeFor(DiagnosticOrderType orderType) {
+        if (!campConfigService.isCampConfigured()) return DiagnosticProviderCode.GOVERNMENT.name();
         logStatusIfDue();
         Device device = Device.of(orderType);
-        if (!CampDeviceMode.INTEGRATED.name().equals(modeInEffect(device).mode())) return null;
+        if (!CampDeviceMode.INTEGRATED.name().equals(modeInEffect(device).mode())) {
+            return DiagnosticProviderCode.GOVERNMENT.name();
+        }
         String vendor = vendor(device);
         if (vendor == null) {
-            logger.warn("{} is INTEGRATED but no vendor is configured (diagnostic.provider.{}): order is manual",
+            logger.warn("{} is INTEGRATED but no vendor is configured (diagnostic.provider.{}): order is GOVERNMENT",
                     device.label, device.key);
+            return DiagnosticProviderCode.GOVERNMENT.name();
         }
         return vendor;
     }
@@ -195,8 +203,8 @@ public class CampDeviceConfigService {
             }
             for (Map.Entry<Device, CampDeviceMode> e : requested.entrySet()) {
                 if (e.getValue() == CampDeviceMode.INTEGRATED && vendor(e.getKey()) == null) {
-                    throw new IllegalArgumentException("No " + e.getKey().label + " vendor is configured on this hub; "
-                            + e.getKey().label + " can only be MANUAL");
+                    throw new IllegalArgumentException("No " + e.getKey().label + " vendor is configured on this hub "
+                            + "(diagnostic.provider." + e.getKey().key + "); " + e.getKey().label + " can only be MANUAL");
                 }
             }
 
@@ -340,8 +348,13 @@ public class CampDeviceConfigService {
         return governmentStates(device).stream().anyMatch(s -> s.equalsIgnoreCase(name));
     }
 
+    // The env vendor for a device: null when blank, a CI placeholder ("@env.X@") left unresolved, or GOVERNMENT
+    // (not a vendor).
     private String vendor(Device device) {
-        return blankToNull(device == Device.XRAY ? xrayProviderCode : truenatProviderCode);
+        String code = blankToNull(device == Device.XRAY ? xrayProviderCode : truenatProviderCode);
+        if (code == null || (code.startsWith("@") && code.endsWith("@"))) return null;
+        code = code.trim().toUpperCase();
+        return DiagnosticProviderCode.GOVERNMENT.name().equals(code) ? null : code;
     }
 
     private String campStateName() {

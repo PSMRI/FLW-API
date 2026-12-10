@@ -62,7 +62,7 @@ public class DiagnosticPollSchedulerService {
         Map<String, List<DiagnosticOrder>> byProvider = new LinkedHashMap<>();
         for (DiagnosticOrder order : candidates) {
             String code = order.getProviderCode();
-            if (code == null || code.isBlank()) continue;
+            if (!DiagnosticProviderFactory.isVendor(code)) continue; // government / manual orders aren't polled
             byProvider.computeIfAbsent(code, k -> new ArrayList<>()).add(order);
         }
         int vendorOrders = byProvider.values().stream().mapToInt(List::size).sum();
@@ -187,8 +187,7 @@ public class DiagnosticPollSchedulerService {
     }
 
     private boolean noActiveVendor(DiagnosticOrderType orderType) {
-        String providerCode = providerFactory.getProviderCodeForOrderType(orderType);
-        return providerCode == null || providerCode.isBlank();
+        return !DiagnosticProviderFactory.isVendor(providerFactory.getProviderCodeForOrderType(orderType));
     }
 
     // Used only by the (disabled) auto-closure job above. expireOrder re-reads the order under the
