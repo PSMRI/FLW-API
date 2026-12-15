@@ -633,6 +633,42 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 order.getExternalOrderId(), order.getOrderType());
     }
 
+    // The order's own test already has a result (vendor's or entered by hand).
+    private boolean hasMainResult(DiagnosticOrder order) {
+        return mainResult(order).map(r -> blankToNull(r.getResultSummary()) != null).orElse(false);
+    }
+
+    // Automatic counterpart of manualResult's retest marking (markRetestsSubmitted), for a result the
+    // vendor sends (scheduled poll or /order/poll). Marks the same rows the same way, so the changes feed
+    // sends the app the same {"type":"cxrAssessment","op":"delete","data":{"retestRequestId":..}}.
+    // Called under the beneficiary lock, before the vendor result is saved:
+    //  - only the order's first result counts (the vendor sent a result and none is stored yet), so a
+    //    later update of the same test (e.g. RIF coming in, a re-poll) never resolves a retest the doctor
+    //    asked for after that first result;
+    //  - the retest key is read here, before the save, as manualResult reads it;
+    //  - a failure throws before the result is saved, so the order stays open and the next poll (or the
+    //    caller of /order/poll) tries again — the automatic version of the app resending manualResult.
+    //    Marking again is harmless (markSubmitted marks only what is still pending).
+    private void markRetestsForVendorResult(DiagnosticOrder order, DiagnosticPollResult vendor) {
+        if (vendor == null || blankToNull(vendor.getResultSummary()) == null || hasMainResult(order)) {
+            return;
+        }
+        try {
+            long upToKey = retestRequestService.latestRequestKey();
+            List<Long> marked = retestRequestService.markSubmitted(order.getBeneficiaryId(), order.getOrderType(),
+                    "SYSTEM", upToKey);
+            if (!marked.isEmpty()) {
+                logger.info("Retest(s) {} marked submitted by vendor result: beneficiaryId={}, orderType={}, orderId={}",
+                        marked, order.getBeneficiaryId(), order.getOrderType(), order.getId());
+            }
+        } catch (Exception e) {
+            logger.error("Could not mark retest submitted for vendor result: beneficiaryId={}, orderType={}, "
+                    + "orderId={}: {}", order.getBeneficiaryId(), order.getOrderType(), order.getId(), e.getMessage(), e);
+            throw new IllegalStateException("Vendor result not saved: the Clinical Specialist retest could not be "
+                    + "marked done (" + e.getMessage() + ") — it is retried on the next poll", e);
+        }
+    }
+
     // The MDR RIF row of an MTB/MTB_PLUS order, once its RIF test exists.
     private Optional<DiagnosticResult> rifResult(DiagnosticOrder order) {
         if (order.getExternalOrderId() == null || !TrueNatResultRules.isTrueNat(order.getOrderType())) {
@@ -954,6 +990,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         // An invalid MTB/RIF run is retested by the machine on this same order: INVALID, saved below via
         // processResult like any open status, and polled on — no close, no retest order, no reports yet.
         markInvalidTrueNatResult(order, result);
+        markRetestsForVendorResult(order, result);
         if (DiagnosticOrderStatus.COMPLETED.equals(result.getStatus())) {
             // Save as COMPLETED (or CLOSED for an invalid outcome) now, without assets, so a failure
             // fetching/ingesting assets below doesn't also lose the already-confirmed status (see
@@ -1056,6 +1093,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             boolean wasCompleted = DiagnosticOrderStatus.COMPLETED.name().equals(order.getStatus());
             DiagnosticPollResult pollResult = provider.pollResult(order, true);
             markInvalidTrueNatResult(order, pollResult);
+            markRetestsForVendorResult(order, pollResult);
             boolean invalid = closeIfInvalidPolledResult(order, pollResult);
             DiagnosticOrderResultDto dto = processResult(order, pollResult, invalid, "SYSTEM");
             // Same follow-up as the scheduled poll: an X-ray this call completes as TB Presumptive gets
@@ -1185,6 +1223,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
 
     private DiagnosticOrderResultDto toResultDto(DiagnosticOrder order) {
         DiagnosticOrderResultDto dto = new DiagnosticOrderResultDto();
+        dto.setId(order.getId());
         dto.setBeneficiaryId(order.getBeneficiaryId());
         dto.setVisitCode(order.getVisitCode());
         dto.setExternalOrderId(order.getExternalOrderId());
