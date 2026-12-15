@@ -30,6 +30,12 @@ public class IncentiveActivityDTO implements Serializable {
     private String  groupName;
     private String  groupCategoryName;
 
+    /** Utprerona: meeting activity (Incentives section shows it light blue). */
+    private Boolean isMeeting;
+
+    /** Utprerona: the activity carries a supporting document (attachment option / View). */
+    private Boolean documentRequired;
+
     private String fmrCode;
 
     private String fmrCodeOld;

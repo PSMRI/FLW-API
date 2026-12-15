@@ -999,10 +999,17 @@ public class MaternalHealthServiceImpl implements MaternalHealthService {
 
     }
 
+    /**
+     * Utprerona (Assam) Maternal Health S.No. 16 "ASHA incentive for ANC registration within 1st
+     * Trimester": eligible when the ANC visit is within 12 weeks of LMP, counted on the ANC visit
+     * date, so the incentive falls in the month of the ANC visit (not the LMP month and not the
+     * month the visit was synced). Paid once per pregnancy: a record of the same ASHA and
+     * beneficiary from LMP up to 300 days later (old records were dated on LMP) blocks a repeat.
+     */
     private void recordAncFirstTRIMIncentive(IncentiveActivity incentiveActivity, ANCVisit ancVisit) {
         Integer userId = userRepo.getUserIdByName(ancVisit.getCreatedBy());
 
-        if (ancVisit.getAncDate() == null || ancVisit.getLmpDate() == null) {
+        if (userId == null || ancVisit.getAncDate() == null || ancVisit.getLmpDate() == null) {
             return;
         }
 
@@ -1015,27 +1022,26 @@ public class MaternalHealthServiceImpl implements MaternalHealthService {
             return;
         }
 
-        IncentiveActivityRecord record = recordRepo.findRecordByActivityIdCreatedDateBenId(
-                incentiveActivity.getId(),
-                ancVisit.getCreatedDate(),
-                ancVisit.getBenId(),userId
-        );
-
-
-        if (record == null) {
-            record = new IncentiveActivityRecord();
-            record.setActivityId(incentiveActivity.getId());
-            record.setCreatedDate(ancVisit.getLmpDate());
-            record.setCreatedBy(ancVisit.getCreatedBy());
-            record.setUpdatedDate(ancVisit.getLmpDate());
-            record.setUpdatedBy(ancVisit.getCreatedBy());
-            record.setStartDate(ancVisit.getLmpDate());
-            record.setEndDate(ancVisit.getLmpDate());
-            record.setBenId(ancVisit.getBenId());
-            record.setAshaId(userId);
-            record.setAmount(Long.valueOf(incentiveActivity.getRate()));
-            recordRepo.save(record);
+        Timestamp pregnancyStart = Timestamp.valueOf(lmpLocalDate.atStartOfDay());
+        Timestamp pregnancyEnd = Timestamp.valueOf(lmpLocalDate.plusDays(300).atStartOfDay());
+        if (recordRepo.countRecordsOfBenInPeriod(incentiveActivity.getId(), ancVisit.getBenId(), userId,
+                pregnancyStart, pregnancyEnd) > 0) {
+            return;
         }
+
+        Timestamp ancDate = Timestamp.valueOf(ancLocalDate.atStartOfDay());
+        IncentiveActivityRecord record = new IncentiveActivityRecord();
+        record.setActivityId(incentiveActivity.getId());
+        record.setCreatedDate(ancDate);
+        record.setCreatedBy(ancVisit.getCreatedBy());
+        record.setUpdatedDate(ancDate);
+        record.setUpdatedBy(ancVisit.getCreatedBy());
+        record.setStartDate(ancDate);
+        record.setEndDate(ancDate);
+        record.setBenId(ancVisit.getBenId());
+        record.setAshaId(userId);
+        record.setAmount(Long.valueOf(incentiveActivity.getRate()));
+        recordRepo.save(record);
     }
 
     private void recordFullAncIncentive(IncentiveActivity incentiveActivity, ANCVisit ancVisit) {

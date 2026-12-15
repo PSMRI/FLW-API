@@ -14,6 +14,7 @@ import com.iemr.flw.service.IncentiveService;
 import com.iemr.flw.service.MaaMeetingService;
 import com.iemr.flw.service.NotificationService;
 import com.iemr.flw.service.UserService;
+import com.iemr.flw.utils.IncentiveActivityKinds;
 import com.iemr.flw.utils.JwtUtil;
 import org.modelmapper.ModelMapper;
 import org.slf4j.Logger;
@@ -150,6 +151,8 @@ public class IncentiveServiceImpl implements IncentiveService {
 
             List<IncentiveActivityDTO> dtos = incs.stream().map(inc -> {
                 IncentiveActivityDTO dto = modelMapper.map(inc, IncentiveActivityDTO.class);
+                dto.setIsMeeting(IncentiveActivityKinds.isMeeting(inc.getName()));
+                dto.setDocumentRequired(IncentiveActivityKinds.hasDocument(inc.getName()));
                 IncentiveActivityLangMapping mapping = mappingById.get(inc.getId());
 
                 if (mapping != null) {
@@ -589,6 +592,9 @@ public class IncentiveServiceImpl implements IncentiveService {
             map.put("activityId", activityId);
             map.put("incentiveId", incentiveId);
             map.put("activityDec", activity.getDescription());
+            map.put("activityName", activity.getName());
+            map.put("isMeeting", IncentiveActivityKinds.isMeeting(activity.getName()));
+            map.put("documentRequired", IncentiveActivityKinds.hasDocument(activity.getName()));
             map.put("claimCount", list.size());
             map.put("totalAmount", total);
             map.put("amount", activity.getRate());
