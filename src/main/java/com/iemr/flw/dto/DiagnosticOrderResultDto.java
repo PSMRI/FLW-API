@@ -10,6 +10,8 @@ import java.util.List;
 @NoArgsConstructor
 public class DiagnosticOrderResultDto {
 
+    // tb_diagnostic_order primary key (the app's tokenId for the upload); null when no order was found
+    private Long id;
     private Long beneficiaryId;
     private Long visitCode;
     private String externalOrderId;
