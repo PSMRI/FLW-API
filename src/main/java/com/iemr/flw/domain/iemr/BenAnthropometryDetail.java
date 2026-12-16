@@ -65,7 +65,6 @@ public class BenAnthropometryDetail {
     @Column(name = "SyncedBy")
     private String syncedBy;
 
-    @org.hibernate.annotations.CreationTimestamp
     @Column(name = "SyncedDate")
     private Timestamp syncedDate;
 
