@@ -49,6 +49,9 @@ public class IncentiveServiceImpl implements IncentiveService {
     private IncentiveActivityLangMappingRepo incentiveActivityLangMappingRepo;
     @Autowired
     private IncentivesRepo incentivesRepo;
+
+    @Autowired
+    private IncentiveDocService incentiveDocService;
     @Autowired
     private IncentiveRecordRepo recordRepo;
     @Autowired
@@ -1360,6 +1363,7 @@ public class IncentiveServiceImpl implements IncentiveService {
 
                 item.setCount(String.valueOf(count));
                 item.setIncentiveAmount(String.valueOf(total));
+                item.setIncentiveDocs(incentiveDocService.paymentDocs(recs));
 
                 items.add(item);
             });

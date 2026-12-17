@@ -8,6 +8,7 @@ import javax.management.MXBean;
 import java.sql.Timestamp;
 
 @Entity
+@EntityListeners(IncentiveRecordDocListener.class)
 @Table(name = "incentive_activity_record", schema = "db_iemr")
 @Data
 public class IncentiveActivityRecord {

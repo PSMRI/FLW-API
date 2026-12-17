@@ -1,7 +1,10 @@
 package com.iemr.flw.dto.iemr;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.iemr.flw.domain.iemr.IncentiveDoc;
 import lombok.Data;
+
+import java.util.List;
 
 @Data
 public  class PaymentItem {
@@ -13,6 +16,9 @@ public  class PaymentItem {
 
         @JsonProperty("incentive_amount")
         public String incentiveAmount;
+
+        @JsonProperty("incentiveDoc")
+        public List<IncentiveDoc> incentiveDocs;
 
 
     }
