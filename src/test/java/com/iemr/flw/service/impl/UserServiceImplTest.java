@@ -153,6 +153,24 @@ class UserServiceImplTest {
 
 
     @Test
+    void villageDetails_includeTuAndFacilityNames_withoutChangingVillageName() {
+        stopTbUser(4, role("275140,8277", "Ambaguda,Akharasol"));
+        villageRows(new Object[]{275140, "Ambaguda", "764001", "Boriguma", "Mathalput PHC"},
+                new Object[]{8277, "Akharasol", null, "Raighar", "Clinic , Ortho , Spine"});
+
+        UserServiceRoleDTO result = userService.getUserDetail(4);
+
+        // villageName list is unchanged: no TU / facility text in it
+        assertEquals("Ambaguda (275140),Akharasol (8277)", result.getVillageName());
+        List<VillageDetailDTO> details = result.getVillageDetails();
+        assertEquals(new VillageDetailDTO(275140, "Ambaguda", "764001", null, null, "Boriguma", "Mathalput PHC"),
+                details.get(0));
+        // commas inside a facility name are removed
+        assertEquals("Clinic Ortho Spine", details.get(1).getFacilityName());
+        assertEquals("Raighar", details.get(1).getTuName());
+    }
+
+    @Test
     void villageDetails_villageMissingFromMaster_returnedWithNulls() {
         stopTbUser(2, role("111,222", "One,Two"));
         villageRows(village(111, "One", "560001"));

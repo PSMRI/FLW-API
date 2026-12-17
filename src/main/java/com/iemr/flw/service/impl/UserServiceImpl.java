@@ -189,8 +189,9 @@ public class UserServiceImpl implements UserService {
         return details;
     }
 
-    // row = {NikshayVillageID, VillageName, PinCode}. A blank pincode is returned as null so the app asks
-    // the user instead. Residential Area is not held at village level yet, so it is always null.
+    // row = {NikshayVillageID, VillageName, PinCode, TUName, FacilityName}. A blank pincode is returned as
+    // null so the app asks the user instead. Residential Area is not held at village level yet, so it is
+    // always null. TU / facility names are display labels only.
     private VillageDetailDTO toVillageDetail(Integer villageId, String assignedName, Object[] row) {
         String masterName = row[1] == null ? null : row[1].toString().trim();
         String pinCode = row[2] == null ? null : row[2].toString().trim();
@@ -199,7 +200,17 @@ public class UserServiceImpl implements UserService {
         }
         return new VillageDetailDTO(villageId,
                 masterName == null || masterName.isEmpty() ? assignedName : masterName,
-                pinCode, null, null);
+                pinCode, null, null,
+                labelText(row, 3), labelText(row, 4));
+    }
+
+    // Text of an optional column without commas (see withoutCommas); null when absent or blank.
+    private static String labelText(Object[] row, int index) {
+        if (row.length <= index || row[index] == null) {
+            return null;
+        }
+        String text = withoutCommas(row[index].toString());
+        return text.isEmpty() ? null : text;
     }
 
     // Village master rows by village ID, looked up in bounded chunks.
