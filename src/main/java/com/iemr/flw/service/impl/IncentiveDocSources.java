@@ -22,8 +22,13 @@ public class IncentiveDocSources {
     private static final Logger logger = LoggerFactory.getLogger(IncentiveDocSources.class);
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    /** One document source: SQL returning document columns; :asha, :day, :ben are bound when used. */
-    public record Source(String table, String sql, boolean byBeneficiary) {
+    /**
+     * One document source: SQL returning document columns; :asha, :day, :ben are bound when used.
+     * group: only for the activity of this m_incentive_activity.group_name (null = any group), for
+     * names used by two forms (e.g. ORS_DISTRIBUTION: campaign under ACTIVITY, home visit under
+     * CHILD HEALTH, whose form has no photo).
+     */
+    public record Source(String table, String sql, boolean byBeneficiary, String group) {
     }
 
     /** One document: the form table it came from and its content (Base64 / path). */
@@ -45,7 +50,8 @@ public class IncentiveDocSources {
         meeting("CHILD_MOBILIZATION_SESSIONS", "uwin_session_record", "attachments_json", "asha_id", "DATE(`date`)");
         campaign("PULSE_POLIO_SUPPORT", "campaign_pulse_polio", "campaign_photos");
         campaign("FILARIASIS_MEDICINE_DISTRIBUTION", "campaign_filariasis_mda", "mda_photos");
-        campaign("ORS_DISTRIBUTION", "campaign_ors", "campaign_photos");
+        // ORS_DISTRIBUTION of CHILD HEALTH comes from t_ors_distribution, which has no photo
+        campaign("ORS_DISTRIBUTION", "campaign_ors", "campaign_photos", "ACTIVITY");
         beneficiary("MATERNAL_DEATH_REPORT", "t_mdsr", "mdsr1_file, mdsr2_file, mdsr_death_cert_file", "ben_id");
         beneficiary("CHILD_DEATH_REPORTING", "t_cdr", "cdr_image_1, cdr_image_2, death_cert_image_1, death_cert_image_2",
                 "ben_id");
@@ -57,21 +63,31 @@ public class IncentiveDocSources {
         for (String anc : List.of("ANC_REGISTRATION_1ST_TRIM", "FULL_ANC", "EPMSMA_HRP_IDENTIFIED")) {
             beneficiary(anc, "t_anc_visit", "file_path", "ben_id");
         }
+        // aborted ANC visit: abortion photos (incentives created from the same t_anc_visit row)
+        for (String abortion : List.of("COMPREHENSIVE_ABORTION_CARE", "FP_PAIUCD", "FP_IUCD")) {
+            beneficiary(abortion, "t_anc_visit", "abortion_img1, abortion_img2", "ben_id");
+        }
+        // HBNC 42nd day, baby discharged from SNCU with low birth weight: SNCU discharge summary
+        beneficiary("SNCU_LBW_FOLLOWUP", "t_hbnc_visit", "discharge_summary_image", "beneficiary_id");
     }
 
     private static void meeting(String activity, String table, String columns, String ashaColumn, String dayExpr) {
         add(activity, new Source(table, "SELECT " + columns + " FROM db_iemr." + table + " WHERE " + ashaColumn
-                + " = :asha AND " + dayExpr + " = :day", false));
+                + " = :asha AND " + dayExpr + " = :day", false, null));
     }
 
     private static void campaign(String activity, String table, String columns) {
+        campaign(activity, table, columns, null);
+    }
+
+    private static void campaign(String activity, String table, String columns, String group) {
         add(activity, new Source(table, "SELECT " + columns + " FROM db_iemr." + table + " WHERE user_id = :asha "
-                + "AND start_date <= LAST_DAY(:day) AND end_date >= DATE_FORMAT(:day, '%Y-%m-01')", false));
+                + "AND start_date <= LAST_DAY(:day) AND end_date >= DATE_FORMAT(:day, '%Y-%m-01')", false, group));
     }
 
     private static void beneficiary(String activity, String table, String columns, String benColumn) {
         add(activity, new Source(table, "SELECT " + columns + " FROM db_iemr." + table + " WHERE " + benColumn
-                + " = :ben", true));
+                + " = :ben", true, null));
     }
 
     private static void add(String activity, Source source) {
@@ -86,6 +102,21 @@ public class IncentiveDocSources {
         return SOURCES.containsKey(normalise(activityName));
     }
 
+    /** True when the activity of this group is backed by an image / file on its form. */
+    public boolean hasSources(String activityName, String group) {
+        return !sourcesFor(activityName, group).isEmpty();
+    }
+
+    private static List<Source> sourcesFor(String activityName, String group) {
+        List<Source> out = new ArrayList<>();
+        for (Source s : SOURCES.getOrDefault(normalise(activityName), List.of())) {
+            if (s.group() == null || group == null || s.group().equalsIgnoreCase(group.trim())) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
     /** Activity names (upper case) that have documents. */
     public Set<String> activityNames() {
         return Collections.unmodifiableSet(SOURCES.keySet());
@@ -93,9 +124,14 @@ public class IncentiveDocSources {
 
     /** Documents on the form(s) the incentive record came from; empty when none was uploaded. */
     public List<Doc> find(String activityName, Integer ashaId, IncentiveActivityRecord r) {
+        return find(activityName, null, ashaId, r);
+    }
+
+    /** As find, for the activity of this group (m_incentive_activity.group_name). */
+    public List<Doc> find(String activityName, String group, Integer ashaId, IncentiveActivityRecord r) {
         List<Doc> out = new ArrayList<>();
         Integer asha = ashaId != null ? ashaId : r.getAshaId();
-        for (Source s : SOURCES.getOrDefault(normalise(activityName), List.of())) {
+        for (Source s : sourcesFor(activityName, group)) {
             boolean hasBen = r.getBenId() != null && r.getBenId() > 0;
             if (s.byBeneficiary() != hasBen || r.getStartDate() == null && !s.byBeneficiary()) {
                 continue;

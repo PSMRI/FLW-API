@@ -1,5 +1,6 @@
 package com.iemr.flw.service;
 
+import com.iemr.flw.service.impl.IncentiveDocService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -145,7 +146,10 @@ public class MaaMeetingService {
             checkAndUpdateIncentive(incentiveRecordId);
 
         }
-        return repository.save(existingMeeting);
+        MaaMeeting saved = repository.save(existingMeeting);
+        // copy the uploaded photos to the incentive (sent to the SSD portal) and set isEligible
+        IncentiveDocService.syncAfterCommit(incentiveRecordId);
+        return saved;
     }
 
 

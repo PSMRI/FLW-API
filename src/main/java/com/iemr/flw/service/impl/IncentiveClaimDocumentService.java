@@ -72,7 +72,7 @@ public class IncentiveClaimDocumentService {
         Map<Long, String> names = beneficiaryNames(records);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (IncentiveActivityRecord r : records) {
-            List<Map<String, Object>> docs = documents(activity.getName(), ashaId, r);
+            List<Map<String, Object>> docs = documents(activity.getName(), activity.getGroup(), ashaId, r);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("incentiveId", r.getId());
             row.put("activityId", activityId);
@@ -118,9 +118,10 @@ public class IncentiveClaimDocumentService {
         }
     }
 
-    private List<Map<String, Object>> documents(String activityName, Integer ashaId, IncentiveActivityRecord r) {
+    private List<Map<String, Object>> documents(String activityName, String group, Integer ashaId,
+            IncentiveActivityRecord r) {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (IncentiveDocSources.Doc doc : docSources.find(activityName, ashaId, r)) {
+        for (IncentiveDocSources.Doc doc : docSources.find(activityName, group, ashaId, r)) {
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("documentNo", out.size() + 1);
             d.put("source", doc.source());

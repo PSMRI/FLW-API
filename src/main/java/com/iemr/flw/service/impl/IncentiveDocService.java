@@ -41,7 +41,9 @@ import java.util.stream.Collectors;
  * <ul>
  * <li>a new incentive record: synced after its save commits (IncentiveRecordDocListener);</li>
  * <li>a document uploaded later: the pending sync re-checks not-eligible records every 30 minutes;</li>
- * <li>the payment request carries the documents of each activity's records (paymentDocs).</li>
+ * <li>a document uploaded later through an API that sets isEligible itself: syncAfterCommit;</li>
+ * <li>the payment request (SSD portal) carries the documents of each activity's records
+ * (paymentDocs); a record whose documents were not copied yet is read from its form then.</li>
  * </ul>
  */
 @Service
@@ -91,6 +93,15 @@ public class IncentiveDocService implements ApplicationContextAware {
 
     /** Called when an incentive record is inserted: sync once the save is committed. */
     public static void afterInsert(Long recordId) {
+        syncAfterCommit(recordId);
+    }
+
+    /**
+     * Syncs the record's documents and isEligible once the current transaction commits (at once
+     * when there is none), so a form saved in the same transaction is seen. Call it after a
+     * document is uploaded to the form of an existing incentive.
+     */
+    public static void syncAfterCommit(Long recordId) {
         IncentiveDocService service = proxy();
         if (service == null || recordId == null) {
             return;
@@ -124,39 +135,68 @@ public class IncentiveDocService implements ApplicationContextAware {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public Boolean sync(Long recordId) {
         IncentiveActivityRecord r = recordRepo.findById(recordId).orElse(null);
-        if (r == null || r.getActivityId() == null) {
+        IncentiveActivity activity = docActivity(r);
+        if (activity == null) {
             return null;
         }
-        IncentiveActivity activity = incentivesRepo.findById(r.getActivityId()).orElse(null);
-        if (activity == null || !sources.hasSources(activity.getName()) || !appliesTo(r.getAshaId())) {
-            return null;
-        }
-        List<IncentiveDocSources.Doc> docs = sources.find(activity.getName(), r.getAshaId(), r);
-        List<IncentiveActivityDoc> saved = docRepo.findByIncentiveRecordIdOrderByIdAsc(recordId);
-        if (!same(saved, docs)) {
-            docRepo.deleteByRecord(recordId);
-            String benName = benName(r);
-            Timestamp now = new Timestamp(System.currentTimeMillis());
-            for (IncentiveDocSources.Doc d : docs) {
-                IncentiveActivityDoc doc = new IncentiveActivityDoc();
-                doc.setIncentiveRecordId(recordId);
-                doc.setActivityId(r.getActivityId());
-                doc.setAshaId(r.getAshaId());
-                doc.setBenId(r.getBenId() != null && r.getBenId() > 0 ? r.getBenId() : null);
-                doc.setBenName(benName);
-                doc.setSourceTable(d.source());
-                doc.setDoc(d.content());
-                doc.setCreatedDate(now);
-                docRepo.save(doc);
-            }
-        }
-        boolean eligible = !docs.isEmpty();
+        boolean eligible = !saveDocs(r, activity).isEmpty();
         if (!Objects.equals(r.getIsEligible(), eligible)) {
             // native update: only this column, no entity callbacks
             em.createNativeQuery("UPDATE db_iemr.incentive_activity_record SET is_eligible = :e WHERE id = :id")
                     .setParameter("e", eligible).setParameter("id", recordId).executeUpdate();
         }
         return eligible;
+    }
+
+    /**
+     * Copies the form documents of the incentive (isEligible is left as it is) and returns them
+     * for the payment request; empty when the record does not take documents or has none.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public List<IncentiveDoc> refreshDocs(Long recordId) {
+        IncentiveActivityRecord r = recordRepo.findById(recordId).orElse(null);
+        IncentiveActivity activity = docActivity(r);
+        return activity == null ? new ArrayList<>() : toPaymentDocs(saveDocs(r, activity));
+    }
+
+    /** The record's activity when it is backed by form documents and the ASHA's state applies. */
+    private IncentiveActivity docActivity(IncentiveActivityRecord r) {
+        if (r == null || r.getActivityId() == null) {
+            return null;
+        }
+        IncentiveActivity activity = incentivesRepo.findById(r.getActivityId()).orElse(null);
+        if (activity == null || !sources.hasSources(activity.getName(), activity.getGroup())
+                || !appliesTo(r.getAshaId())) {
+            return null;
+        }
+        return activity;
+    }
+
+    /** Keeps incentive_activity_doc equal to the form's documents; returns the record's documents. */
+    private List<IncentiveActivityDoc> saveDocs(IncentiveActivityRecord r, IncentiveActivity activity) {
+        Long recordId = r.getId();
+        List<IncentiveDocSources.Doc> docs = sources.find(activity.getName(), activity.getGroup(), r.getAshaId(), r);
+        List<IncentiveActivityDoc> saved = docRepo.findByIncentiveRecordIdOrderByIdAsc(recordId);
+        if (same(saved, docs)) {
+            return saved;
+        }
+        docRepo.deleteByRecord(recordId);
+        String benName = benName(r);
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        List<IncentiveActivityDoc> out = new ArrayList<>();
+        for (IncentiveDocSources.Doc d : docs) {
+            IncentiveActivityDoc doc = new IncentiveActivityDoc();
+            doc.setIncentiveRecordId(recordId);
+            doc.setActivityId(r.getActivityId());
+            doc.setAshaId(r.getAshaId());
+            doc.setBenId(r.getBenId() != null && r.getBenId() > 0 ? r.getBenId() : null);
+            doc.setBenName(benName);
+            doc.setSourceTable(d.source());
+            doc.setDoc(d.content());
+            doc.setCreatedDate(now);
+            out.add(docRepo.save(doc));
+        }
+        return out;
     }
 
     /** Documents uploaded after the incentive was created: re-check not-eligible records of the last months. */
@@ -202,14 +242,40 @@ public class IncentiveDocService implements ApplicationContextAware {
         return ids;
     }
 
-    /** Documents of the given records for the payment request: ben_id, ben_name, doc. */
-    @Transactional(readOnly = true)
+    /**
+     * Documents of the given records for the payment request (SSD portal): ben_id, ben_name, doc.
+     * A record with no document copied yet (created before this feature, or its document uploaded
+     * later through an API that set isEligible itself) is read from its form now. Not
+     * transactional on purpose: refreshDocs commits in its own transaction.
+     */
     public List<IncentiveDoc> paymentDocs(Collection<IncentiveActivityRecord> records) {
-        List<Long> ids = records.stream().map(IncentiveActivityRecord::getId).filter(Objects::nonNull).toList();
+        List<Long> ids = records.stream().map(IncentiveActivityRecord::getId).filter(Objects::nonNull).distinct()
+                .toList();
         if (ids.isEmpty()) {
             return new ArrayList<>();
         }
-        return docRepo.findByIncentiveRecordIdInOrderByIdAsc(ids).stream()
+        Map<Long, List<IncentiveActivityDoc>> saved = docRepo.findByIncentiveRecordIdInOrderByIdAsc(ids).stream()
+                .collect(Collectors.groupingBy(IncentiveActivityDoc::getIncentiveRecordId, LinkedHashMap::new,
+                        Collectors.toList()));
+        IncentiveDocService p = proxy();
+        List<IncentiveDoc> out = new ArrayList<>();
+        for (Long id : ids) {
+            List<IncentiveActivityDoc> docs = saved.get(id);
+            if (docs != null && !docs.isEmpty()) {
+                out.addAll(toPaymentDocs(docs));
+                continue;
+            }
+            try {
+                out.addAll((p != null ? p : this).refreshDocs(id));
+            } catch (RuntimeException e) {
+                logger.warn("Incentive documents for payment failed for incentive {}: {}", id, e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    private static List<IncentiveDoc> toPaymentDocs(List<IncentiveActivityDoc> docs) {
+        return docs.stream()
                 .map(d -> new IncentiveDoc(d.getBenId() == null ? null : String.valueOf(d.getBenId()), d.getBenName(),
                         d.getDoc()))
                 .collect(Collectors.toList());
