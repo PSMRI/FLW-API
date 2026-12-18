@@ -34,7 +34,7 @@ public class RetestRequestService {
             + "       COALESCE(c.BeneficiaryID, m.BeneficiaryID), r.BenRegID, "
             + "       d.FirstName, d.LastName, d.Gender, d.DOB, ct.PreferredPhoneNum, "
             + "       ad.CurrVillageId, ad.CurrVillage, "
-            + "       a.DoctorName, a.SpecialistType, a.Outcome, a.AssessmentDate ";
+            + "       a.DoctorName, a.Specialisation, a.Outcome, a.AssessmentDate ";
 
     private static final String SELECT_COLUMNS = "SELECT " + COLUMNS;
 
