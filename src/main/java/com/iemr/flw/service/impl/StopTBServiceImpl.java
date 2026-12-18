@@ -22,6 +22,7 @@ import com.iemr.flw.repo.iemr.BenChiefComplaintRepo;
 import com.iemr.flw.repo.iemr.BenFlowStatusRepo;
 import com.iemr.flw.repo.iemr.BenPhysicalVitalRepo;
 import com.iemr.flw.repo.iemr.BenReferDetailsRepo;
+import com.iemr.flw.repo.iemr.BenVisitDetailsRepo;
 import com.iemr.flw.repo.iemr.PhyGeneralExaminationRepo;
 import com.iemr.flw.repo.iemr.PrescribedDrugDetailRepo;
 import com.iemr.flw.repo.iemr.PrescriptionDetailRepo;
@@ -42,6 +43,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigInteger;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.util.*;
 
 @Service
@@ -75,6 +77,9 @@ public class StopTBServiceImpl implements StopTBService {
 
     @Autowired
     private TBStopVisitService tbStopVisitService;
+
+    @Autowired
+    private BenVisitDetailsRepo benVisitDetailsRepo;
 
     @Autowired
     private StopTBReferralOrderService referralOrderService;
@@ -237,15 +242,33 @@ public class StopTBServiceImpl implements StopTBService {
 
             Integer providerServiceMapID = getInt(data, "providerServiceMapID");
             String createdBy = getString(data, "createdBy");
-            BenVisitDetail visit = tbStopVisitService.getOrCreateVisitForToday(beneficiaryRegID, providerServiceMapID,
-                    createdBy, vanID, parkingPlaceID);
 
-            TBScreening screening = tbScreeningRepo.findByBenRegIDAndVisitCode(beneficiaryRegID, visit.getVisitCode());
+            // STOP-798: the TBMJA app re-sends saved screenings (auto-tagging, lost replies). For it,
+            // find the screening it already has instead of creating a new visit and a duplicate row.
+            // Other apps don't send fromTBMJA and keep the existing beneficiary + today's visit logic.
+            boolean fromTBMJA = Boolean.TRUE.equals(getBool(data, "fromTBMJA"));
+            Long visitCode = null;
+            if (fromTBMJA) {
+                visitCode = findTBMJAVisitCode(beneficiaryRegID, getLong(data, "visitCode"),
+                        getTimestamp(data, "visitDate"));
+            }
+            if (visitCode == null) {
+                BenVisitDetail visit = tbStopVisitService.getOrCreateVisitForToday(beneficiaryRegID,
+                        providerServiceMapID, createdBy, vanID, parkingPlaceID);
+                visitCode = visit.getVisitCode();
+            }
+
+            TBScreening screening;
+            if (fromTBMJA) {
+                screening = findOldestScreening(beneficiaryRegID, visitCode);
+            } else {
+                screening = tbScreeningRepo.findByBenRegIDAndVisitCode(beneficiaryRegID, visitCode);
+            }
             if (screening == null) screening = new TBScreening();
             boolean isNew = screening.getId() == null;
 
             screening.setBenRegID(beneficiaryRegID);
-            screening.setVisitCode(visit.getVisitCode());
+            screening.setVisitCode(visitCode);
             screening.setProviderServiceMapID(providerServiceMapID);
             screening.setCoughMoreThan2Weeks(getBool(data, "coughMoreThan2Weeks"));
             screening.setBloodInSputum(getBool(data, "bloodInSputum"));
@@ -315,12 +338,52 @@ public class StopTBServiceImpl implements StopTBService {
 
             Map<String, Object> result = new HashMap<>();
             result.put("beneficiaryRegID", beneficiaryRegID);
-            result.put("visitCode", visit.getVisitCode());
+            result.put("visitCode", visitCode);
             results.add(result);
         }
         // The hub, not the tablet, places the X-ray / TrueNat orders the screening refers for.
         referralOrderService.createAfterCommit(referrals);
         return results;
+    }
+
+    /**
+     * STOP-798, TBMJA flow only. Finds the visit an existing screening belongs to, or null when the
+     * screening is new and the caller should use today's visit.
+     * 1. The app sent the visitCode it got back on the first save: use it, if it is still a live
+     *    Stop TB visit of this beneficiary.
+     * 2. No usable visitCode (first reply was lost, old data, visit removed by cleanup): use the
+     *    visit of this beneficiary's screening on the same user-entered visit date.
+     */
+    private Long findTBMJAVisitCode(Long beneficiaryRegID, Long requestVisitCode, Timestamp visitDate) {
+        if (requestVisitCode != null) {
+            Long matchingVisits = benVisitDetailsRepo.countStopTBVisitByVisitCode(beneficiaryRegID, requestVisitCode);
+            if (matchingVisits != null && matchingVisits > 0) {
+                return requestVisitCode;
+            }
+            logger.warn("TB screening: visitCode {} is not a live Stop TB visit of beneficiary {}; matching by visit date",
+                    requestVisitCode, beneficiaryRegID);
+        }
+
+        if (visitDate == null) {
+            return null;
+        }
+        LocalDate day = visitDate.toLocalDateTime().toLocalDate();
+        Timestamp dayStart = Timestamp.valueOf(day.atStartOfDay());
+        Timestamp dayEnd = Timestamp.valueOf(day.plusDays(1).atStartOfDay());
+        List<TBScreening> sameDay = tbScreeningRepo.findAllByBenRegIDAndVisitDay(beneficiaryRegID, dayStart, dayEnd);
+        if (sameDay.isEmpty()) {
+            return null;
+        }
+        return sameDay.get(0).getVisitCode();
+    }
+
+    /** STOP-798: the first screening of this visit, or null. Never fails on an already-duplicated visit. */
+    private TBScreening findOldestScreening(Long beneficiaryRegID, Long visitCode) {
+        List<TBScreening> screenings = tbScreeningRepo.findAllByBenRegIDAndVisitCode(beneficiaryRegID, visitCode);
+        if (screenings.isEmpty()) {
+            return null;
+        }
+        return screenings.get(0);
     }
 
     @Override

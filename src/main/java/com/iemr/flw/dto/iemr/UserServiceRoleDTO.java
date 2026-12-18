@@ -4,6 +4,7 @@ import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.List;
 import java.util.Map;
 
 @Data
@@ -34,6 +35,22 @@ public class UserServiceRoleDTO {
     private String tuName;
     private String healthFacilityId;
     private String healthFacilityName;
+
+    // AMM-2548 — codes, in the same order as tuId / healthFacilityId (comma-separated, "" when blank).
+    private String tuCode;
+
+    private String healthFacilityNikshayCode;
+
+    private String healthFacilityCode;
+
+    // AMM-2548 — the user's Stop TB team (an MMU van, mapped in Admin work location mapping). Null when no team.
+    private Integer teamId;
+
+    private String teamName;
+
+    // Stop TB only: Pincode of each assigned village, in villageId order.
+    // villageId / villageName above stay as they are for older app builds.
+    private List<VillageDetailDTO> villageDetails;
 
     public UserServiceRoleDTO(Integer userId, String name, String userName, Integer stateId, String stateName, Integer workingDistrictId, String workingDistrictName, Short serviceProviderId, Integer roleId, String roleName, Integer providerServiceMapId, Integer blockId, String blockName, String villageId, String villageName) {
         this.userId = userId;

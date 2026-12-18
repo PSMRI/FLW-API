@@ -1,9 +1,11 @@
 package com.iemr.flw.integration.provider;
 
+import com.iemr.flw.masterEnum.DiagnosticProviderCode;
+
 import com.iemr.flw.masterEnum.DiagnosticOrderType;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
+import com.iemr.flw.service.CampDeviceConfigService;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -13,11 +15,8 @@ import java.util.stream.Collectors;
 @Component
 public class DiagnosticProviderFactory {
 
-    @Value("${diagnostic.provider.xray}")
-    private String xrayProviderCode;
-
-    @Value("${diagnostic.provider.truenat}")
-    private String truenatProviderCode;
+    @Autowired
+    private CampDeviceConfigService campDeviceConfigService;
 
     @Autowired
     private List<DiagnosticProvider> providers;
@@ -30,6 +29,13 @@ public class DiagnosticProviderFactory {
                 .collect(Collectors.toMap(DiagnosticProvider::getProviderCode, p -> p));
     }
 
+    // Whether this order provider is a vendor integration (pushed, polled, cancelled): set and not GOVERNMENT.
+    // GOVERNMENT, and no provider on orders created before it existed, mean a manual (government device) order.
+    public static boolean isVendor(String providerCode) {
+        return providerCode != null && !providerCode.isBlank()
+                && !DiagnosticProviderCode.GOVERNMENT.name().equalsIgnoreCase(providerCode.trim());
+    }
+
     public DiagnosticProvider getProvider(String providerCode) {
         DiagnosticProvider provider = registry.get(providerCode);
         if (provider == null) {
@@ -38,11 +44,13 @@ public class DiagnosticProviderFactory {
         return provider;
     }
 
-    // XRAY_CHEST is routed to its own vendor; the TrueNat family (MTB/MTB_PLUS) shares
-    // another, each configurable independently so a new vendor can be swapped in for either group
-    // without a code change.
+    // Provider for a NEW order: XRAY_CHEST and the TrueNat family (MTB/MTB_PLUS) each follow the camp's
+    // Camp Setup mode (Redis): the env vendor (diagnostic.provider.*) when the device is INTEGRATED, GOVERNMENT
+    // when MANUAL or on central.
+    // Check with isVendor.
+    // An existing order is always handled with its own providerCode.
     public String getProviderCodeForOrderType(DiagnosticOrderType orderType) {
-        return DiagnosticOrderType.XRAY_CHEST.equals(orderType) ? xrayProviderCode : truenatProviderCode;
+        return campDeviceConfigService.providerCodeFor(orderType);
     }
 
     public DiagnosticProvider getProviderForOrderType(DiagnosticOrderType orderType) {

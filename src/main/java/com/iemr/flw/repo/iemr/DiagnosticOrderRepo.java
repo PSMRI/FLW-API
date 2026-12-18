@@ -9,11 +9,17 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 @Repository
 public interface DiagnosticOrderRepo extends JpaRepository<DiagnosticOrder, Long> {
+
+    // A newer (non-deleted, any status) order of one of these types exists for the beneficiary: an older order
+    // is then superseded, and its late corrections must not touch the beneficiary's current referral.
+    boolean existsByBeneficiaryIdAndOrderTypeInAndDeletedFalseAndCreatedDateAfter(Long beneficiaryId,
+            Collection<String> orderTypes, Timestamp createdDate);
 
     Optional<DiagnosticOrder> findByExternalOrderId(String externalOrderId);
 

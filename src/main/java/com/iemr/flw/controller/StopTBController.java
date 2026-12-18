@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.iemr.flw.service.StopTBPrescriptionService;
 import com.iemr.flw.service.StopTBService;
+import com.iemr.flw.service.impl.BeneficiaryLocks;
 import com.iemr.flw.utils.response.OutputResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import org.slf4j.Logger;
@@ -11,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +28,9 @@ public class StopTBController {
 
     @Autowired
     private StopTBService stopTBService;
+
+    @Autowired
+    private BeneficiaryLocks beneficiaryLocks;
 
     // ── Nurse: General Examination ────────────────────────────────────────────
 
@@ -67,13 +72,30 @@ public class StopTBController {
     public String saveNurseTBScreening(@RequestBody List<Map<String, Object>> dataList) {
         OutputResponse response = new OutputResponse();
         try {
-            List<Map<String, Object>> result = stopTBService.saveNurseTBScreening(dataList);
+            // STOP-798: lock the beneficiaries outside the service's transaction, so a parallel
+            // request for the same beneficiary waits until this one has committed.
+            List<Map<String, Object>> result = beneficiaryLocks.runLocked(collectBeneficiaryRegIDs(dataList),
+                    () -> stopTBService.saveNurseTBScreening(dataList));
             response.setResponse(gson.toJson(result));
         } catch (Exception e) {
             logger.error("Error in saveNurseTBScreening: " + e);
             response.setError(5000, "Error saving TB screening: " + e.getMessage());
         }
         return response.toString();
+    }
+
+    private List<Long> collectBeneficiaryRegIDs(List<Map<String, Object>> dataList) {
+        List<Long> beneficiaryRegIDs = new ArrayList<>();
+        for (Map<String, Object> data : dataList) {
+            Object value = data.get("beneficiaryRegID");
+            if (value == null) continue;
+            try {
+                beneficiaryRegIDs.add(Long.parseLong(value.toString()));
+            } catch (NumberFormatException e) {
+                // the service rejects this record; nothing to lock for it
+            }
+        }
+        return beneficiaryRegIDs;
     }
 
     @PostMapping("/nurse/tbScreening/getAll")
