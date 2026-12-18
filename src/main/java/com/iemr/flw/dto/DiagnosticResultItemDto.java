@@ -16,4 +16,6 @@ public class DiagnosticResultItemDto {
     private Double tbConfidence;
     // MDR_RIF only: true = DR TB, false = Non DR TB, null = not done / indeterminate
     private Boolean drugResistancePresence;
+    // X-ray: the camp's X-ray device; MTB / MDR_RIF: the TrueNat TruelabId. Null until known.
+    private String deviceId;
 }

@@ -36,6 +36,21 @@ public interface TBScreeningRepo extends JpaRepository<TBScreening, Long> {
             "AND tbs.visitCode = :visitCode AND tbs.deleted = false")
     TBScreening findByBenRegIDAndVisitCode(@Param("benRegID") Long benRegID, @Param("visitCode") Long visitCode);
 
+    // STOP-798 (TBMJA flow): oldest first, so an already-duplicated visit returns its first row
+    // instead of failing with a non-unique result.
+    @Query("SELECT tbs FROM TBScreening tbs WHERE tbs.benRegID = :benRegID " +
+            "AND tbs.visitCode = :visitCode AND tbs.deleted = false ORDER BY tbs.id ASC")
+    List<TBScreening> findAllByBenRegIDAndVisitCode(@Param("benRegID") Long benRegID, @Param("visitCode") Long visitCode);
+
+    // STOP-798 (TBMJA flow): screenings of this beneficiary whose user-entered visit date falls on
+    // the given day, oldest first. Used when the app re-sends a screening without its visitCode.
+    @Query("SELECT tbs FROM TBScreening tbs WHERE tbs.benRegID = :benRegID " +
+            "AND tbs.visitCode IS NOT NULL AND tbs.deleted = false " +
+            "AND tbs.visitDate >= :dayStart AND tbs.visitDate < :dayEnd ORDER BY tbs.id ASC")
+    List<TBScreening> findAllByBenRegIDAndVisitDay(@Param("benRegID") Long benRegID,
+                                                   @Param("dayStart") Timestamp dayStart,
+                                                   @Param("dayEnd") Timestamp dayEnd);
+
     @Query("SELECT tbs FROM TBScreening tbs WHERE tbs.providerServiceMapID = :psmId AND tbs.deleted = false ORDER BY tbs.visitDate DESC")
     List<TBScreening> findAllByProviderServiceMapID(@Param("psmId") Integer psmId);
 
