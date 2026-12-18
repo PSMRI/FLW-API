@@ -76,10 +76,13 @@ public interface UserServiceRoleRepo extends JpaRepository<UserServiceRole, Inte
             + "FROM m_nikshay_facility WHERE NikshayFacilityID IN (:ids)", nativeQuery = true)
     List<Object[]> findNikshayFacilityNames(@Param("ids") java.util.Collection<Integer> ids);
 
-    // Village master Pincode for getUserDetail; callers pass the IDs in chunks.
-    // {NikshayVillageID, VillageName, PinCode}
-    @Query(value = "SELECT NikshayVillageID, VillageName, PinCode FROM m_nikshay_village "
-            + "WHERE NikshayVillageID IN (:ids)", nativeQuery = true)
+    // Village master Pincode, TU and facility names for getUserDetail; callers pass the IDs in chunks.
+    // {NikshayVillageID, VillageName, PinCode, TUName, FacilityName}
+    @Query(value = "SELECT v.NikshayVillageID, v.VillageName, v.PinCode, t.TUName, f.FacilityName "
+            + "FROM m_nikshay_village v "
+            + "LEFT JOIN m_nikshay_facility f ON f.NikshayFacilityID = v.NikshayFacilityID "
+            + "LEFT JOIN m_nikshay_tu t ON t.NikshayTUID = f.NikshayTUID "
+            + "WHERE v.NikshayVillageID IN (:ids)", nativeQuery = true)
     List<Object[]> findNikshayVillageDetails(@Param("ids") java.util.Collection<Integer> ids);
 
     // DistrictID on m_userservicerolemapping is a Nikshay district ID, not an
