@@ -63,9 +63,12 @@ public class ClinicalAssessmentCaseService {
             + "  AND (:beneficiaryId IS NULL OR COALESCE(c.BeneficiaryID, m.BeneficiaryID) = :beneficiaryId) "
             + "ORDER BY COALESCE(c.CompletedDate, c.DateListed) DESC, c.CaseID DESC";
 
-    // ── For the STOP-TB changes feed (type "clinicalAssessment"). Like getAssessedCases, a record is just
-    //    a beneficiary ID: the key and the data are the public BeneficiaryID of a beneficiary with at least
-    //    one assessed case. ──
+    // ── For the STOP-TB changes feed (type "clinicalAssessment"). A record is just a beneficiary ID: the key
+    //    and the data are the public BeneficiaryID of a beneficiary with a case in t_clinical_assessment_case,
+    //    whether or not the doctor has assessed it yet (unlike getAssessedCases). ──
+
+    /** Every case in the table that is not soft-deleted: any status, assessed or not. */
+    private static final String IN_TABLE = "c.Deleted = false ";
 
     private static final String BEN_ID = "COALESCE(c.BeneficiaryID, m.BeneficiaryID)";
 
@@ -75,14 +78,14 @@ public class ClinicalAssessmentCaseService {
 
     private static final String SYNC_SCOPE = PSM_OF_CASE + " = :psm AND ad.CurrVillageId IN (:villages) ";
 
-    /** Beneficiary IDs with an assessed case in scope, keyset-paged. Parameters: :psm, :villages, :after, :limit. */
+    /** Beneficiary IDs with a case in scope, keyset-paged. Parameters: :psm, :villages, :after, :limit. */
     public static final String SYNC_SNAPSHOT_KEY_SQL = "SELECT DISTINCT " + BEN_ID + " AS ben " + CASE_FROM
-            + "WHERE " + ASSESSED + "AND " + SYNC_SCOPE
+            + "WHERE " + IN_TABLE + "AND " + SYNC_SCOPE
             + "AND " + BEN_ID + " > :after ORDER BY ben LIMIT :limit";
 
-    /** Beneficiary IDs with an assessed case, of beneficiaries that just came into scope. Parameters: :regIds, :psm. */
+    /** Beneficiary IDs with a case, of beneficiaries that just came into scope. Parameters: :regIds, :psm. */
     public static final String SYNC_KEYS_FOR_BENEFICIARIES_SQL = "SELECT DISTINCT " + BEN_ID + " " + CASE_FROM
-            + "WHERE " + ASSESSED + "AND " + PSM_OF_CASE + " = :psm AND c.BenRegID IN (:regIds) "
+            + "WHERE " + IN_TABLE + "AND " + PSM_OF_CASE + " = :psm AND c.BenRegID IN (:regIds) "
             + "AND " + BEN_ID + " IS NOT NULL";
 
     /**
@@ -99,12 +102,12 @@ public class ClinicalAssessmentCaseService {
             + "AND " + BEN_ID + " > :after ORDER BY ben LIMIT :limit";
 
     /**
-     * Which of these beneficiary IDs still have an assessed case in the sync scope (the snapshot's scope), so
-     * an assessed case of another service line or village never keeps a beneficiary listed here.
+     * Which of these beneficiary IDs still have a (not deleted) case in the sync scope (the snapshot's scope),
+     * so a case of another service line or village never keeps a beneficiary listed here.
      * Parameters: :ids, :psm, :villages.
      */
     private static final String SYNC_ASSESSED_BENS_SQL = "SELECT DISTINCT " + BEN_ID + " " + CASE_FROM
-            + "WHERE " + ASSESSED + "AND " + SYNC_SCOPE
+            + "WHERE " + IN_TABLE + "AND " + SYNC_SCOPE
             + "AND (c.BeneficiaryID IN (:ids) OR m.BeneficiaryID IN (:ids))";
 
     @PersistenceContext(unitName = "db_iemr")
@@ -152,7 +155,7 @@ public class ClinicalAssessmentCaseService {
     }
 
     /**
-     * Those of these beneficiary IDs that still have an assessed case (as listed by getAssessedCases) inside
+     * Those of these beneficiary IDs that still have a case (not deleted, assessed or not) inside
      * the sync scope: the case's service line psm and the beneficiary's current village in villages.
      */
     @Transactional(readOnly = true)
