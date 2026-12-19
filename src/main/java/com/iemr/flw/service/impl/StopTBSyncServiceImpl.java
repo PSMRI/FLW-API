@@ -601,6 +601,13 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
         return out;
     }
 
+    /**
+     * Version of which beneficiaries the clinicalAssessment type covers. Bump it whenever that set changes
+     * (2: every case not deleted, assessed or not; before, only assessed cases), so tokens issued before
+     * start one new snapshot instead of missing the records that became eligible without changing.
+     */
+    static final int CLINICAL_ASSESSMENT_ELIGIBILITY_VERSION = 2;
+
     private static final class Scope {
         final Integer psm;
         final List<Integer> villages;
@@ -612,8 +619,15 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
             this.types = types;
         }
 
+        /**
+         * The service and villages, plus the clinicalAssessment eligibility version when that type is
+         * requested: a token issued under an older eligibility no longer matches, so the tablet gets one new
+         * snapshot (with the newly eligible beneficiaries) and then continues incrementally.
+         */
         long scopeHash() {
-            return UserSyncScope.scopeHash(psm, villages);
+            long hash = UserSyncScope.scopeHash(psm, villages);
+            if (!types.contains(StopTBSyncType.CLINICAL_ASSESSMENT)) return hash;
+            return Integer.toUnsignedLong((hash + "|ca" + CLINICAL_ASSESSMENT_ELIGIBILITY_VERSION).hashCode());
         }
 
         long typesMask() {

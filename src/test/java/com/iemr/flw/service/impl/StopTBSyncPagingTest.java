@@ -189,6 +189,23 @@ class StopTBSyncPagingTest {
                 "the entering beneficiary's pending retest and assessed case; no beneficiary record itself");
     }
 
+    @Test
+    void clinicalAssessmentTokenFromBeforeTheEligibilityChangeStartsOneSnapshot() {
+        SyncToken current = finishedSnapshotToken();
+        long oldScopeHash = com.iemr.flw.service.sync.UserSyncScope.scopeHash(PSM, List.of(57151)); // pre-version hash
+        assertNotEquals(oldScopeHash, current.scopeHash(), "clinicalAssessment tokens carry the eligibility version");
+
+        String oldToken = SyncToken.delta("srv-1", 100, nowSec(), current.typesMask(), oldScopeHash).encode();
+        Map<String, Object> out = call(oldToken, 500);
+        assertEquals(true, out.get("snapshot"), "an old-contract token gets a new snapshot (the backfill)");
+        assertTrue(keysOf(items(out)).containsAll(
+                        BENS.stream().map(b -> "clinicalAssessment:upsert:" + b).collect(Collectors.toSet())),
+                "the snapshot sends every beneficiary in scope");
+
+        String newToken = SyncToken.delta("srv-1", 100, nowSec(), current.typesMask(), current.scopeHash()).encode();
+        assertEquals(false, call(newToken, 500).get("snapshot"), "a token after the backfill stays incremental");
+    }
+
     // ── helpers ──
 
     private SyncToken finishedSnapshotToken() {
