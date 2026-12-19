@@ -94,8 +94,8 @@ public enum StopTBSyncType {
             RetestRequestService.SYNC_KEYS_FOR_BENEFICIARIES_SQL, List.of()),
 
     /**
-     * Beneficiaries with a Clinical Specialist case the doctor has assessed: the entries of
-     * /clinicalAssessment/getAssessedCases. Key is the beneficiary ID; data is {"beneficiaryId": <id>}. Like CXR: no
+     * Beneficiaries with a Clinical Specialist case (any row of t_clinical_assessment_case not deleted,
+     * assessed or not). Key is the beneficiary ID; data is {"beneficiaryId": <id>}. Like CXR: no
      * change log, deltas by last-modified time; scope is the case's service line and the beneficiary's
      * current village. Opt-in: only sent when "clinicalAssessment" is in the request's types.
      */

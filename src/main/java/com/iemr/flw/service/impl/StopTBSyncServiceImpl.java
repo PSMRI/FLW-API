@@ -457,8 +457,8 @@ public class StopTBSyncServiceImpl implements StopTBSyncService {
                     }
                     return out;
                 case CLINICAL_ASSESSMENT:
-                    // {"beneficiaryId": <id>} while the beneficiary still has an assessed case in this
-                    // scope (the ID is an entry of /clinicalAssessment/getAssessedCases).
+                    // {"beneficiaryId": <id>} while the beneficiary still has a case (not deleted,
+                    // assessed or not) in this scope.
                     for (Long benId : clinicalAssessmentCaseService.assessedBeneficiaryIds(scope.psm, scope.villages,
                             keys)) {
                         out.put(benId, "{\"beneficiaryId\":" + benId + "}");
