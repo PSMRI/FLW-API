@@ -533,6 +533,7 @@ public class StopTBServiceImpl implements StopTBService {
             opd.setNotes(getString(data, "notes"));
             opd.setCreatedBy(getString(data, "createdBy"));
             opd.setModifiedBy(getString(data, "createdBy"));
+            opd.setDrugStatus(getString(data,"drugStatus"));
             opd.setDeleted(false);
             if (opd.getVanID() == null && vanID != null) { opd.setVanID(vanID); opd.setParkingPlaceID(parkingPlaceID); }
             opd.setProcessed("N");
@@ -598,7 +599,9 @@ public class StopTBServiceImpl implements StopTBService {
         m.put("createdDate", o.getCreatedDate());
         m.put("updateDate", o.getLastModDate());
         m.put("updatedBy", o.getModifiedBy());
+        m.put("drugStatus",o.getDrugStatus());
         return m;
+
     }
 
     // ── Nurse: Diagnostics ────────────────────────────────────────────────────

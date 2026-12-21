@@ -85,4 +85,8 @@ public class StopTBGeneralOpd {
     @org.hibernate.annotations.CreationTimestamp
     @Column(name = "synced_date")
     private Timestamp syncedDate;
+
+    @Column(name = "drugStatus")
+    private String drugStatus;
+
 }
