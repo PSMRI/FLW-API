@@ -559,6 +559,7 @@ public class StopTBPrescriptionService {
             m.put("createdDate", v[4]);
             m.put("updateDate", v[5]);
             m.put("updatedBy", null);
+            m.put(KEY_DRUG_STATUS, null);
             byVisit.put(((Number) v[2]).longValue(), m);
         }
         if (byVisit.isEmpty()) return new ArrayList<>();
@@ -606,6 +607,19 @@ public class StopTBPrescriptionService {
                 ((List<Map<String, Object>>) m.get(KEY_DRUGS)).add(drug);
             }
 
+            // Drug status of the visit (Drug Given / Rejected / Not Available), kept in tb_stoptb_general_opd
+            // by visitCode; its change counts in updateDate so the app picks up a status-only edit.
+            if (hasDrugStatusColumn()) {
+                for (Object o : em.createNativeQuery("SELECT visitCode, drugStatus, last_mod_date FROM db_iemr.tb_stoptb_general_opd "
+                                + "WHERE visitCode IN (:codes) AND deleted = false AND drugStatus IS NOT NULL ORDER BY id")
+                        .setParameter("codes", chunk).getResultList()) {
+                    Object[] r = (Object[]) o;
+                    Map<String, Object> m = byVisit.get(((Number) r[0]).longValue());
+                    m.put(KEY_DRUG_STATUS, r[1]);
+                    latest(m, r[2]);
+                }
+            }
+
             // Latest prescription instruction per visit is the visit's note.
             for (Object o : em.createNativeQuery("SELECT VisitCode, Instruction, LastModDate FROM db_iemr.t_prescription "
                             + "WHERE VisitCode IN (:codes) AND Deleted = false ORDER BY PrescriptionID")
@@ -629,6 +643,44 @@ public class StopTBPrescriptionService {
             records.add(m);
         }
         return records;
+    }
+
+    private static final String KEY_DRUG_STATUS = "drugStatus";
+    private volatile Boolean drugStatusColumn;
+
+    /** True once tb_stoptb_general_opd.drugStatus exists (AMRIT-DB migration); only a yes is cached. */
+    private boolean hasDrugStatusColumn() {
+        if (!Boolean.TRUE.equals(drugStatusColumn)) {
+            Object n = em.createNativeQuery("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'db_iemr' "
+                    + "AND TABLE_NAME = 'tb_stoptb_general_opd' AND COLUMN_NAME = 'drugStatus'").getSingleResult();
+            drugStatusColumn = n instanceof Number && ((Number) n).intValue() > 0;
+        }
+        return drugStatusColumn;
+    }
+
+    /** BenVisitID of the beneficiary's visit with this visitCode, or null. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Long benVisitIdOf(Long beneficiaryRegID, Long visitCode) {
+        List<?> rows = em.createNativeQuery("SELECT BenVisitID FROM db_iemr.t_benvisitdetail WHERE BeneficiaryRegID = :ben "
+                        + "AND VisitCode = :visitCode AND Deleted = false ORDER BY BenVisitID DESC LIMIT 1")
+                .setParameter("ben", beneficiaryRegID)
+                .setParameter("visitCode", visitCode)
+                .getResultList();
+        return rows.isEmpty() ? null : ((Number) rows.get(0)).longValue();
+    }
+
+    /**
+     * The app holds an OPD visit as one opd_visit record (t_benvisitdetail and its complaints / drugs). A
+     * change kept only in tb_stoptb_general_opd (drug status) is logged under general_opd, so touch the
+     * visit too: its change-log trigger sends the whole record again through /stoptb/sync/changes.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void touchVisit(Long beneficiaryRegID, Long visitCode) {
+        em.createNativeQuery("UPDATE db_iemr.t_benvisitdetail SET LastModDate = NOW() WHERE BeneficiaryRegID = :ben "
+                        + "AND VisitCode = :visitCode AND Deleted = false")
+                .setParameter("ben", beneficiaryRegID)
+                .setParameter("visitCode", visitCode)
+                .executeUpdate();
     }
 
     // updateDate = latest change on the visit, so the app picks up a later save on the same day.
