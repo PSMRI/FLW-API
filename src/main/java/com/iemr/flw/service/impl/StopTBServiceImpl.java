@@ -275,7 +275,14 @@ public class StopTBServiceImpl implements StopTBService {
             screening.setFeverMoreThan2Weeks(getBool(data, "feverMoreThan2Weeks"));
             screening.setLossOfWeight(getBool(data, "lossOfWeight"));
             screening.setNightSweats(getBool(data, "nightSweats"));
-            screening.setHistoryOfTb(getBool(data, "historyOfTb"));
+            Boolean historyOfTb = getBool(data, "historyOfTb");
+            screening.setHistoryOfTb(historyOfTb);
+            // Treatment completion duration only applies to a past TB history; older app versions don't send it.
+            boolean keepDuration = Boolean.TRUE.equals(historyOfTb);
+            screening.setTbTreatmentCompletionDuration(keepDuration ? getInt(data, "tbTreatmentCompletionDuration") : null);
+            String durationUnit = getString(data, "tbTreatmentCompletionDurationUnit");
+            screening.setTbTreatmentCompletionDurationUnit(keepDuration && durationUnit != null && !durationUnit.isBlank()
+                    ? durationUnit.trim() : null);
             screening.setTakingAntiTBDrugs(getBool(data, "takingAntiTBDrugs"));
             screening.setFamilySufferingFromTB(getBool(data, "familySufferingFromTB"));
             screening.setRiseOfFever(getBool(data, "riseOfFever"));
@@ -295,6 +302,10 @@ public class StopTBServiceImpl implements StopTBService {
             // Details are only kept when "Others" = Yes; older app versions don't send them.
             screening.setOtherSymptomsDetails(Boolean.TRUE.equals(otherSymptoms)
                     ? normalizeOtherSymptomsDetails(getString(data, "otherSymptomsDetails"))
+                    : null);
+            // STOP-925: EPTB symptoms, only kept when "Others" = Yes; JSON array stored as sent, like keyPopulationRiskFactors.
+            screening.setEptbSymptoms(Boolean.TRUE.equals(otherSymptoms)
+                    ? toJsonString(data.get("eptbSymptoms"))
                     : null);
 
             String symptomaticInput = getString(data, "symptomatic");
@@ -411,6 +422,8 @@ public class StopTBServiceImpl implements StopTBService {
         m.put("lossOfWeight", s.getLossOfWeight());
         m.put("nightSweats", s.getNightSweats());
         m.put("historyOfTb", s.getHistoryOfTb());
+        m.put("tbTreatmentCompletionDuration", s.getTbTreatmentCompletionDuration());
+        m.put("tbTreatmentCompletionDurationUnit", s.getTbTreatmentCompletionDurationUnit());
         m.put("takingAntiTBDrugs", s.getTakingAntiTBDrugs());
         m.put("familySufferingFromTB", s.getFamilySufferingFromTB());
         m.put("riseOfFever", s.getRiseOfFever());
@@ -444,6 +457,7 @@ public class StopTBServiceImpl implements StopTBService {
         m.put("decreasedActivityOrPlayfulnessInChildren", s.getDecreasedActivityOrPlayfulness());
         m.put("otherSymptoms", s.getOthers());
         m.put("otherSymptomsDetails", s.getOtherSymptomsDetails());
+        m.put("eptbSymptoms", s.getEptbSymptoms());
         return m;
     }
 

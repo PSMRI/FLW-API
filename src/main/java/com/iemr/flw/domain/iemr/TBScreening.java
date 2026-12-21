@@ -215,4 +215,13 @@ public class TBScreening {
 
     @Column(name = "OtherSymptomsDetails", length = 200)
     private String otherSymptomsDetails;
+
+    @Column(name = "eptb_symptoms", columnDefinition = "TEXT")
+    private String eptbSymptoms;
+
+    @Column(name = "tb_treatment_completion_duration")
+    private Integer tbTreatmentCompletionDuration;
+
+    @Column(name = "tb_treatment_completion_duration_unit", length = 20)
+    private String tbTreatmentCompletionDurationUnit;
 }
