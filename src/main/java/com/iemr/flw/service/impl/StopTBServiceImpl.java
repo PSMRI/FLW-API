@@ -481,37 +481,107 @@ public class StopTBServiceImpl implements StopTBService {
             // tb_stoptb_general_opd is not written; getAll and the Nikshay export read the standard tables.
             Map<String, Object> prescription = data.get("prescription") instanceof Map
                     ? (Map<String, Object>) data.get("prescription") : null;
+
             if (data.get("chiefComplaints") instanceof List || prescription != null) {
-                if (providerServiceMapID == null) throw new Exception("providerServiceMapID is required");
-                if (createdBy == null || createdBy.isBlank()) throw new Exception("createdBy is required");
+
+                if (providerServiceMapID == null)
+                    throw new Exception("providerServiceMapID is required");
+
+                if (createdBy == null || createdBy.isBlank())
+                    throw new Exception("createdBy is required");
+
                 String submissionId = getString(data, "submissionId");
-                Map<String, Object> previous = stopTBPrescriptionService.findPreviousSubmission(beneficiaryRegID, submissionId);
+
+                // Check previous submission
+                Map<String, Object> previous =
+                        stopTBPrescriptionService.findPreviousSubmission(
+                                beneficiaryRegID, submissionId);
+
                 if (previous != null) {
                     results.add(previous);
                     continue;
                 }
-                // STOP-855: a re-sent OPD that is unchanged (or empty) writes nothing, not even today's visit.
-                Optional<Map<String, Object>> unchanged = stopTBPrescriptionService.findUnchangedOpd(beneficiaryRegID,
-                        providerServiceMapID, toMapList(data.get("chiefComplaints")), prescription);
-                if (unchanged.isPresent()) {
+
+                // Check unchanged OPD
+                Optional<Map<String, Object>> unchanged =
+                        stopTBPrescriptionService.findUnchangedOpd(
+                                beneficiaryRegID,
+                                providerServiceMapID,
+                                toMapList(data.get("chiefComplaints")),
+                                prescription);
+
+                // If unchanged, skip only when there is no new drugStatus to save
+                String drugStatus = getString(data, "drugStatus");
+
+                if (unchanged.isPresent()
+                        && (drugStatus == null || drugStatus.isBlank())) {
                     results.add(unchanged.get());
                     continue;
                 }
-                BenVisitDetail visit = tbStopVisitService.getOrCreateVisitForToday(beneficiaryRegID, providerServiceMapID,
-                        createdBy, vanID, parkingPlaceID);
+
+                BenVisitDetail visit =
+                        tbStopVisitService.getOrCreateVisitForToday(
+                                beneficiaryRegID,
+                                providerServiceMapID,
+                                createdBy,
+                                vanID,
+                                parkingPlaceID);
+
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("beneficiaryRegID", beneficiaryRegID);
                 result.put("visitCode", visit.getVisitCode());
-                stopTBPrescriptionService.saveChiefComplaints(toMapList(data.get("chiefComplaints")), beneficiaryRegID,
-                        visit, createdBy, vanID, parkingPlaceID);
-                if (prescription != null) {
-                    result.putAll(stopTBPrescriptionService.prescribeAndDispense(
-                            prescription, beneficiaryRegID, visit, submissionId,
-                            createdBy, vanID, parkingPlaceID));
+
+                // Save chief complaints only when OPD is changed
+                if (unchanged.isEmpty()) {
+                    stopTBPrescriptionService.saveChiefComplaints(
+                            toMapList(data.get("chiefComplaints")),
+                            beneficiaryRegID,
+                            visit,
+                            createdBy,
+                            vanID,
+                            parkingPlaceID);
+
+                    if (prescription != null) {
+                        result.putAll(
+                                stopTBPrescriptionService.prescribeAndDispense(
+                                        prescription,
+                                        beneficiaryRegID,
+                                        visit,
+                                        submissionId,
+                                        createdBy,
+                                        vanID,
+                                        parkingPlaceID));
+                    }
                 }
+
+                // Optional drugStatus
+                if (drugStatus != null && !drugStatus.isBlank()) {
+
+                    StopTBGeneralOpd opd =
+                            generalOpdRepo.findByBenRegIDAndVisitCode(
+                                    beneficiaryRegID, visit.getVisitCode());
+
+                    if (opd == null) {
+                        opd = new StopTBGeneralOpd();
+                        opd.setBenRegID(beneficiaryRegID);
+                        opd.setVisitCode(visit.getVisitCode());
+                        opd.setBenVisitID(visit.getBenVisitId());
+                        opd.setProviderServiceMapID(providerServiceMapID);
+                        opd.setCreatedBy(createdBy);
+                        opd.setDeleted(false);
+                    }
+
+                    opd.setDrugStatus(drugStatus);
+                    opd.setModifiedBy(createdBy);
+                    opd.setProcessed("N");
+
+                    generalOpdRepo.save(opd);
+                }
+
                 results.add(result);
                 continue;
             }
+
 
             // Old app payload (free-text chiefComplaint / medication): unchanged behaviour.
             BenVisitDetail visit = tbStopVisitService.getOrCreateVisitForToday(beneficiaryRegID, providerServiceMapID,
@@ -533,7 +603,7 @@ public class StopTBServiceImpl implements StopTBService {
             opd.setNotes(getString(data, "notes"));
             opd.setCreatedBy(getString(data, "createdBy"));
             opd.setModifiedBy(getString(data, "createdBy"));
-            opd.setDrugStatus(getString(data,"drugStatus"));
+            opd.setDrugStatus(getString(data, "drugStatus"));
             opd.setDeleted(false);
             if (opd.getVanID() == null && vanID != null) { opd.setVanID(vanID); opd.setParkingPlaceID(parkingPlaceID); }
             opd.setProcessed("N");
