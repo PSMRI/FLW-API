@@ -1,6 +1,7 @@
 package com.iemr.flw.service.impl;
 
 import com.iemr.flw.dto.iemr.UserServiceRoleDTO;
+import com.iemr.flw.dto.iemr.VillageDetailDTO;
 import com.iemr.flw.repo.iemr.UserServiceRoleRepo;
 import com.iemr.flw.service.UserService;
 import org.slf4j.Logger;
@@ -8,8 +9,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
@@ -50,6 +54,8 @@ public class UserServiceImpl implements UserService {
         // mobile app changes: it just displays whatever text is in the name string
         // (confirmed against ServiceLocationViewModel/BindingUtils.setSpinnerItems -
         // plain ArrayAdapter, selection is by array position, not by name content).
+        String mergedVillageIds = userRole.getVillageId();
+        String mergedVillageNames = userRole.getVillageName();
         userRole.setVillageName(appendVillageIds(userRole.getVillageId(), userRole.getVillageName()));
 
         // Stop TB / Nikshay — additive only. This naturally returns nothing for
@@ -79,23 +85,37 @@ public class UserServiceImpl implements UserService {
             TreeSet<Integer> tuIds = new TreeSet<>();
             TreeSet<Integer> facilityIds = new TreeSet<>();
             Integer districtId = null;
+            Integer teamId = null;
             for (Object[] row : nikshayRows) {
                 addCsvIds((String) row[0], tuIds);
                 addCsvIds((String) row[1], facilityIds);
                 if (districtId == null && row[2] != null) {
                     districtId = ((Number) row[2]).intValue();
                 }
+                if (teamId == null && row.length > 3 && row[3] != null) {
+                    teamId = ((Number) row[3]).intValue();
+                }
             }
 
-            Map<Integer, String> tuNames = tuIds.isEmpty() ? Map.of()
-                    : toIdNameMap(userServiceRoleRepo.findNikshayTuNames(tuIds));
-            Map<Integer, String> facilityNames = facilityIds.isEmpty() ? Map.of()
-                    : toIdNameMap(userServiceRoleRepo.findNikshayFacilityNames(facilityIds));
+            // One indexed primary-key IN lookup per master table (a user can have
+            // hundreds of facilities; the masters hold lakhs of rows).
+            Map<Integer, Object[]> tuRows = tuIds.isEmpty() ? Map.of()
+                    : toIdRowMap(userServiceRoleRepo.findNikshayTuNames(tuIds));
+            Map<Integer, Object[]> facilityRows = facilityIds.isEmpty() ? Map.of()
+                    : toIdRowMap(userServiceRoleRepo.findNikshayFacilityNames(facilityIds));
 
             userRole.setTuId(joinIds(tuIds));
-            userRole.setTuName(joinNames(tuIds, tuNames));
+            userRole.setTuName(joinColumn(tuIds, tuRows, 1));
+            userRole.setTuCode(joinColumn(tuIds, tuRows, 2));
             userRole.setHealthFacilityId(joinIds(facilityIds));
-            userRole.setHealthFacilityName(joinNames(facilityIds, facilityNames));
+            userRole.setHealthFacilityName(joinColumn(facilityIds, facilityRows, 1));
+            userRole.setHealthFacilityNikshayCode(joinColumn(facilityIds, facilityRows, 2));
+            userRole.setHealthFacilityCode(joinColumn(facilityIds, facilityRows, 3));
+
+            if (teamId != null) {
+                userRole.setTeamId(teamId);
+                userRole.setTeamName(userServiceRoleRepo.findVanName(teamId));
+            }
 
             // Stop TB never sets WorkingLocationID, so workingDistrictId/Name
             // (derived from it) are always null. DistrictID sits directly on
@@ -106,9 +126,103 @@ public class UserServiceImpl implements UserService {
                 userRole.setWorkingDistrictId(districtId);
                 userRole.setWorkingDistrictName(userServiceRoleRepo.findNikshayDistrictName(districtId));
             }
+
+            // AMM-2568: village-level Pincode so the app can fill it in.
+            // Never fails login: on any error the field is left out and the app asks the user.
+            try {
+                List<VillageDetailDTO> villageDetails = buildVillageDetails(mergedVillageIds, mergedVillageNames);
+                if (!villageDetails.isEmpty()) {
+                    userRole.setVillageDetails(villageDetails);
+                }
+            } catch (Exception e) {
+                logger.error("Could not load village details for userId {}: {}", userId, e.getMessage(), e);
+            }
         }
 
         return userRole;
+    }
+
+    // Large districts map tens of thousands of villages to one user; keep each IN list bounded.
+    private static final int VILLAGE_LOOKUP_CHUNK = 1000;
+
+    // One entry per assigned village, in the order of villageId (empty when there are none). A pincode
+    // the village master doesn't hold (or a village missing from it) is returned as null.
+    private List<VillageDetailDTO> buildVillageDetails(String villageIdCsv, String villageNameCsv) {
+        if (villageIdCsv == null || villageIdCsv.isBlank()) {
+            return Collections.emptyList();
+        }
+        String[] ids = villageIdCsv.split(",", -1);
+        String[] names = villageNameCsv == null ? new String[0] : villageNameCsv.split(",", -1);
+
+        LinkedHashMap<Integer, String> assigned = new LinkedHashMap<>();
+        for (int i = 0; i < ids.length; i++) {
+            try {
+                Integer id = Integer.valueOf(ids[i].trim());
+                String name = (names.length == ids.length) ? names[i].trim() : null;
+                assigned.putIfAbsent(id, name);
+            } catch (NumberFormatException ignored) {
+                // skip malformed entries rather than fail the whole login
+            }
+        }
+        if (assigned.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        Map<Integer, Object[]> masterRows = loadVillageMasterRows(new ArrayList<>(assigned.keySet()));
+
+        List<VillageDetailDTO> details = new ArrayList<>(assigned.size());
+        List<Integer> notInMaster = new ArrayList<>();
+        for (Map.Entry<Integer, String> village : assigned.entrySet()) {
+            Integer villageId = village.getKey();
+            Object[] row = masterRows.get(villageId);
+            if (row == null) {
+                notInMaster.add(villageId);
+                details.add(new VillageDetailDTO(villageId, village.getValue(), null, null, null));
+            } else {
+                details.add(toVillageDetail(villageId, village.getValue(), row));
+            }
+        }
+        if (!notInMaster.isEmpty()) {
+            logger.warn("{} assigned village(s) not found in m_nikshay_village: {}", notInMaster.size(),
+                    notInMaster.size() > 20 ? notInMaster.subList(0, 20) + "..." : notInMaster);
+        }
+        return details;
+    }
+
+    // row = {NikshayVillageID, VillageName, PinCode, TUName, FacilityName}. A blank pincode is returned as
+    // null so the app asks the user instead. Residential Area is not held at village level yet, so it is
+    // always null. TU / facility names are display labels only.
+    private VillageDetailDTO toVillageDetail(Integer villageId, String assignedName, Object[] row) {
+        String masterName = row[1] == null ? null : row[1].toString().trim();
+        String pinCode = row[2] == null ? null : row[2].toString().trim();
+        if (pinCode != null && pinCode.isEmpty()) {
+            pinCode = null;
+        }
+        return new VillageDetailDTO(villageId,
+                masterName == null || masterName.isEmpty() ? assignedName : masterName,
+                pinCode, null, null,
+                labelText(row, 3), labelText(row, 4));
+    }
+
+    // Text of an optional column without commas (see withoutCommas); null when absent or blank.
+    private static String labelText(Object[] row, int index) {
+        if (row.length <= index || row[index] == null) {
+            return null;
+        }
+        String text = withoutCommas(row[index].toString());
+        return text.isEmpty() ? null : text;
+    }
+
+    // Village master rows by village ID, looked up in bounded chunks.
+    private Map<Integer, Object[]> loadVillageMasterRows(List<Integer> idList) {
+        Map<Integer, Object[]> masterRows = new HashMap<>();
+        for (int from = 0; from < idList.size(); from += VILLAGE_LOOKUP_CHUNK) {
+            List<Integer> chunk = idList.subList(from, Math.min(from + VILLAGE_LOOKUP_CHUNK, idList.size()));
+            for (Object[] row : userServiceRoleRepo.findNikshayVillageDetails(new ArrayList<>(chunk))) {
+                masterRows.put(((Number) row[0]).intValue(), row);
+            }
+        }
+        return masterRows;
     }
 
     private UserServiceRoleDTO primaryRole(Integer userId, List<UserServiceRoleDTO> roles) {
@@ -180,10 +294,10 @@ public class UserServiceImpl implements UserService {
         }
     }
 
-    private Map<Integer, String> toIdNameMap(List<Object[]> rows) {
-        Map<Integer, String> map = new HashMap<>();
+    private Map<Integer, Object[]> toIdRowMap(List<Object[]> rows) {
+        Map<Integer, Object[]> map = new HashMap<>();
         for (Object[] row : rows) {
-            map.put(((Number) row[0]).intValue(), (String) row[1]);
+            map.put(((Number) row[0]).intValue(), row);
         }
         return map;
     }
@@ -192,7 +306,19 @@ public class UserServiceImpl implements UserService {
         return ids.stream().map(String::valueOf).collect(Collectors.joining(","));
     }
 
-    private String joinNames(Collection<Integer> ids, Map<Integer, String> names) {
-        return ids.stream().map(id -> names.getOrDefault(id, "")).collect(Collectors.joining(","));
+    // Joins one column of the looked-up rows in the same order as the IDs, so the lists stay parallel;
+    // "" for a missing row or a null value.
+    private String joinColumn(Collection<Integer> ids, Map<Integer, Object[]> rows, int column) {
+        return ids.stream().map(id -> {
+            Object[] row = rows.get(id);
+            Object value = row == null || row.length <= column ? null : row[column];
+            return value == null ? "" : withoutCommas(value.toString());
+        }).collect(Collectors.joining(","));
+    }
+
+    // STOP-716: the app splits these lists on "," and drops the whole list when the counts differ, so a
+    // name such as "ravi medical & general stores," hid every facility. Commas inside a value are removed.
+    private static String withoutCommas(String value) {
+        return value.replace(',', ' ').replaceAll("\\s+", " ").trim();
     }
 }

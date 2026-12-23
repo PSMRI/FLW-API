@@ -183,7 +183,20 @@ public class EmrLiteProvider implements DiagnosticProvider {
         // for RIF (IN_PROGRESS is read as PENDING, as for the order).
         pollResult.setMainStatus(testComponent != null && testComponent.getStatus() != null
                 ? DiagnosticOrderStatus.fromString(testComponent.getStatus()).name() : null);
+        pollResult.setMainDeviceId(truelabId(testComponent));
+        pollResult.setDrugResistanceDeviceId(truelabId(mdrRif));
         return pollResult;
+    }
+
+    // The TrueNat machine that ran this component's test: "TruelabId" in its result.rawJson. Null when the
+    // component, its result or the field is missing (e.g. the test hasn't run yet).
+    private static String truelabId(EmrLiteResultResponse.Component component) {
+        if (component == null || component.getResult() == null
+                || !(component.getResult().getRawJson() instanceof Map<?, ?> rawJson)) {
+            return null;
+        }
+        Object id = rawJson.get("TruelabId");
+        return id == null || id.toString().isBlank() ? null : id.toString().trim();
     }
 
     private EmrLiteResultResponse.Component component(EmrLiteResultResponse result, String key) {
