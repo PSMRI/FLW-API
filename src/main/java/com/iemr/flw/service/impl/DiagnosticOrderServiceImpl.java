@@ -508,6 +508,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                     && (rifDeviceId == null || rifDeviceId.equals(existingRif.get().getDeviceId()))));
         boolean orderUnchanged = sameOrderStatus(order, pollResult);
         if (mainUnchanged && rifUnchanged && orderUnchanged && !writeBackWhenClosed) {
+            existingMain.ifPresent(row -> storeRawResponse(row, pollResult));
             ingestAssets(order, pollResult);
             diagnosticOrderRepo.recordUnchangedPoll(order.getId(), new Timestamp(System.currentTimeMillis()),
                     order.getRetryCount());
@@ -519,10 +520,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         DiagnosticResult main = saveResultRow(order, existingMain, order.getOrderType(), actingUser, row -> {
             row.setProviderStatus(mainRowStatus(order, pollResult));
             row.setResultSummary(pollResult.getResultSummary());
-            // The vendor embeds each asset's base64 file content directly inline in its response body
-            // when assets are requested — never persist that raw JSON verbatim (it's unencrypted, unlike
-            // the same content on local disk). Only store rawResponseJson from the asset-free call.
-            if (pollResult.getAssets() == null || pollResult.getAssets().isEmpty()) {
+            // The vendor's latest response, without the inline file content (the provider strips it). A manual
+            // entry has none, so the last vendor response stays.
+            if (pollResult.getRawResponseJson() != null) {
                 row.setRawResponseJson(pollResult.getRawResponseJson());
             }
             row.setTbPresence(pollResult.getTbPresence());
@@ -836,6 +836,16 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             if (vendor == null) {
                 return false;
             }
+            if (DiagnosticOrderType.XRAY_CHEST.name().equals(fresh.getOrderType())
+                    && !DiagnosticOrderStatus.COMPLETED.equals(vendor.getStatus())) {
+                // The vendor hasn't finished this X-ray (e.g. its CAD reading is still running): only its
+                // response is recorded. The stored result is kept, and no document is stored yet, so the order
+                // stays in the back-fill and gets the vendor's result and all its documents together (STOP-997).
+                mainResult(fresh).ifPresent(row -> storeRawResponse(row, vendor));
+                logger.info("Vendor has not completed X-ray orderId={} (status {}) — checking again next tick",
+                        fresh.getId(), vendor.getStatus());
+                return false;
+            }
             boolean gotDocuments = vendor.getAssets() != null && !vendor.getAssets().isEmpty();
             if (gotDocuments) {
                 ingestAssets(fresh, vendor);
@@ -871,7 +881,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     // Document back-fill of a COMPLETED order (polled or entered by hand): the stored result is replaced by the
     // vendor's wherever the vendor sends a value and it differs: the MTB / X-ray result and its status, TB
     // presence / confidence, and the MDR RIF result and status. Anything the vendor doesn't send (e.g. RIF still
-    // running, a missing confidence, the raw response, manuallyEnteredBy and the other order fields) keeps what
+    // running, a missing confidence, manuallyEnteredBy and the other order fields) keeps what
     // is stored. The device the vendor reports (TrueNat TruelabId) is only filled in where none is recorded.
     // The order status is then worked out the same way as for manual entry, and the result row and
     // tb_suspected are rewritten via processResult.
@@ -908,6 +918,7 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         if (!summaryChanged && !rifChanged && !rifStatusChanged && !mainStatusChanged
                 && !presenceChanged && !confidenceChanged) {
             // Device-only update (X-ray rows take this camp's configured device, never the vendor's).
+            storeRawResponse(storedMain, vendor);
             boolean xray = DiagnosticOrderType.XRAY_CHEST.name().equals(order.getOrderType());
             recordVendorDevices(order, storedMain, xray ? null : blankToNull(vendor.getMainDeviceId()),
                     storedRif, blankToNull(vendor.getDrugResistanceDeviceId()));
@@ -946,8 +957,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         boolean trueNat = TrueNatResultRules.isTrueNat(order.getOrderType());
         DiagnosticOrderStatus status = trueNat && DiagnosticOrderStatus.FAILED.equals(vendor.getStatus())
                 ? DiagnosticOrderStatus.FAILED : DiagnosticOrderStatus.COMPLETED;
-        // The raw response isn't stored from this call (it carries the assets inline): the stored one is kept.
-        String rawResponseJson = storedMain != null ? storedMain.getRawResponseJson() : null;
+        // The vendor's response (the provider has removed the inline file content); the stored one if none.
+        String rawResponseJson = vendor.getRawResponseJson() != null ? vendor.getRawResponseJson()
+                : (storedMain != null ? storedMain.getRawResponseJson() : null);
         String errorMessage = vendor.getErrorMessage() != null ? vendor.getErrorMessage() : order.getErrorMessage();
         DiagnosticPollResult merged = new DiagnosticPollResult(status, null, summary, rawResponseJson, null,
                 errorMessage, tbPresence, tbConfidence, drugResistance, rifSummary, rifStatus);
@@ -980,6 +992,16 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             retakeOrKeepRetryable(order, invalidSummary(merged));
         }
         return true;
+    }
+
+    // Records the vendor's latest response on the result row when it differs, with last_mod_date: a poll or
+    // back-fill that brings no result must not rewrite the row (see processResult). Saved through its own
+    // UPDATE so the row's other columns (result_summary included) and its processed flag are left as they are.
+    private void storeRawResponse(DiagnosticResult row, DiagnosticPollResult vendor) {
+        String raw = vendor.getRawResponseJson();
+        if (row == null || row.getId() == null || raw == null || raw.equals(row.getRawResponseJson())) return;
+        diagnosticResultRepo.updateRawResponseJson(row.getId(), raw);
+        row.setRawResponseJson(raw);
     }
 
     // A newer order of the same test (MTB and MTB_PLUS count as one) exists for this beneficiary, in any status.
