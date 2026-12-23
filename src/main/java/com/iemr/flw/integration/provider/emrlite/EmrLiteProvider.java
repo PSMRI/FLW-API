@@ -3,6 +3,7 @@ package com.iemr.flw.integration.provider.emrlite;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.iemr.flw.domain.iemr.DiagnosticOrder;
 import com.iemr.flw.integration.provider.DiagnosticCancelResult;
 import com.iemr.flw.integration.provider.DiagnosticDocumentAsset;
@@ -159,6 +160,12 @@ public class EmrLiteProvider implements DiagnosticProvider {
         String drugResistanceSummary = mdrRif != null ? mdrRif.getSummary() : null;
 
         DiagnosticOrderStatus status = deriveOrderStatus(result);
+        if (xray && status != DiagnosticOrderStatus.COMPLETED) {
+            // Until the vendor reports the X-ray COMPLETED, its summary is an interim text (e.g. "CAD Pending"
+            // while the AI reading runs), not a result. Sending none keeps it out of the result row and
+            // tb_suspected, and a manual result is not replaced by it (STOP-997). The order stays open.
+            summary = null;
+        }
         if (!xray && awaitingMdrRif(summary, mdrRif)) {
             // A positive MTB triggers an MDR RIF test on the same order — keep the order PENDING so the
             // scheduler keeps polling until the RIF result is in, instead of completing on MTB alone.
@@ -176,7 +183,7 @@ public class EmrLiteProvider implements DiagnosticProvider {
         Boolean drugResistancePresence = classifyDrugResistanceFromSummary(drugResistanceSummary);
 
         DiagnosticPollResult pollResult = new DiagnosticPollResult(status, order.getExternalOrderId(), summary,
-                responseBody, assets, null, tbPresence, tbConfidence, drugResistancePresence, drugResistanceSummary);
+                withoutFileContent(responseBody), assets, null, tbPresence, tbConfidence, drugResistancePresence, drugResistanceSummary);
         pollResult.setDrugResistanceStatus(mdrRif != null && mdrRif.getStatus() != null
                 ? mdrRif.getStatus().toUpperCase(java.util.Locale.ROOT) : null);
         // The MTB test's own status, so a finished MTB is stored COMPLETED even while the order waits
@@ -186,6 +193,31 @@ public class EmrLiteProvider implements DiagnosticProvider {
         pollResult.setMainDeviceId(truelabId(testComponent));
         pollResult.setDrugResistanceDeviceId(truelabId(mdrRif));
         return pollResult;
+    }
+
+    // The vendor's response with each asset's inline file content ("base64") removed, so it can be stored in
+    // tb_diagnostic_result.raw_response_json from any call: the files themselves are stored as documents
+    // (encrypted on disk), never in the database. Unparsable text is stored as it came.
+    static String withoutFileContent(String responseBody) {
+        if (responseBody == null) return null;
+        try {
+            JsonElement json = JsonParser.parseString(responseBody);
+            removeFileContent(json);
+            return json.toString();
+        } catch (RuntimeException e) {
+            return responseBody;
+        }
+    }
+
+    private static void removeFileContent(JsonElement element) {
+        if (element == null) return;
+        if (element.isJsonObject()) {
+            JsonObject object = element.getAsJsonObject();
+            object.remove("base64");
+            object.entrySet().forEach(entry -> removeFileContent(entry.getValue()));
+        } else if (element.isJsonArray()) {
+            element.getAsJsonArray().forEach(EmrLiteProvider::removeFileContent);
+        }
     }
 
     // The TrueNat machine that ran this component's test: "TruelabId" in its result.rawJson. Null when the

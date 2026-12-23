@@ -27,6 +27,13 @@ public interface DiagnosticResultRepo extends JpaRepository<DiagnosticResult, Lo
     @Query("UPDATE DiagnosticResult r SET r.vanSerialNo = r.id WHERE r.id = :id")
     void updateVanSerialNo(@Param("id") Long id);
 
+    // The vendor's latest response and last_mod_date only (a bulk UPDATE skips @UpdateTimestamp, so it is set
+    // here); every other column, processed included, is left as it is.
+    @Transactional
+    @Modifying
+    @Query("UPDATE DiagnosticResult r SET r.rawResponseJson = :raw, r.lastModDate = CURRENT_TIMESTAMP WHERE r.id = :id")
+    void updateRawResponseJson(@Param("id") Long id, @Param("raw") String raw);
+
     // Saves the result and sets vanSerialNo = id in one transaction, so van sync never sees a committed
     // result row with vanSerialNo NULL. See DiagnosticOrderRepo.saveWithVanSerialNo for the full reason.
     @Transactional
