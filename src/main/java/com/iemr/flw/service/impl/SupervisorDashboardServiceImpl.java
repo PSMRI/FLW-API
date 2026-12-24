@@ -223,27 +223,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             Timestamp endDate = Timestamp.valueOf(endLocalDate.atStartOfDay());
             logger.info("Asha ID" + ashaIDs);
 
-            if(stateId.equals(StateCode.AM.getStateCode())){
-                List<Object[]> statusRows = dashboardRepo.getIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
-                if (statusRows != null) {
-                    for (Object[] sRow : statusRows) {
-                        long verified = ((Number) sRow[2]).longValue();
-                        long rejected = ((Number) sRow[3]).longValue();
-                        long pending = ((Number) sRow[4]).longValue();
-
-                        if (verified > 0) overallVerified += 1;
-                        if (rejected > 0) overallRejected += 1;
-                        if (pending > 0) overallPending += 1;
-                    }
-                }
-                List<Object[]> unclaimedRows = dashboardRepo.getUnclaimedCountByAshaIds(ashaIDs, startDate, endDate);
-                if (unclaimedRows != null) {
-                    for (Object[] uRow : unclaimedRows) {
-                        long count = ((Number) uRow[1]).longValue();
-                        if (count > 0) overallUnclaimed += 1;
-                    }
-                }
-            }else if (stateId.equals(StateCode.CG.getStateCode())) {
+           if (stateId.equals(StateCode.CG.getStateCode()) || stateId.equals(StateCode.AM.getStateCode())) {
 
             if ("ASHA Supervisor".equalsIgnoreCase(rollName)) {
 
@@ -607,27 +587,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             Timestamp endDate = Timestamp.valueOf(endLocalDate.atStartOfDay());
             logger.info("Asha ID" + ashaIDs);
 
-            if(stateId.equals(StateCode.AM.getStateCode())){
-                List<Object[]> statusRows = dashboardRepo.getIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
-                if (statusRows != null) {
-                    for (Object[] sRow : statusRows) {
-                        long verified = ((Number) sRow[2]).longValue();
-                        long rejected = ((Number) sRow[3]).longValue();
-                        long pending = ((Number) sRow[4]).longValue();
-
-                        if (verified > 0) overallVerified += 1;
-                        if (rejected > 0) overallRejected += 1;
-                        if (pending > 0) overallPending += 1;
-                    }
-                }
-                List<Object[]> unclaimedRows = dashboardRepo.getUnclaimedCountByAshaIds(ashaIDs, startDate, endDate);
-                if (unclaimedRows != null) {
-                    for (Object[] uRow : unclaimedRows) {
-                        long count = ((Number) uRow[1]).longValue();
-                        if (count > 0) overallUnclaimed += 1;
-                    }
-                }
-            }else  if(stateId.equals(StateCode.CG.getStateCode())){
+              if(stateId.equals(StateCode.CG.getStateCode()) || stateId.equals(StateCode.AM.getStateCode())){
                 if("ASHA Supervisor".equalsIgnoreCase(rollName)){
                     List<Object[]> statusRows = dashboardRepo.getDefaultIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
                     logger.info(
@@ -798,7 +758,6 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
         String roleName = userService.getUserDetail(supervisorId).getRoleName();
 
         LocalDate currentMonthStartDate = LocalDate.of(year, month, 1);
-        LocalDate currentMonthendLocalDate = currentMonthStartDate.plusMonths(1);
 
         LocalDate dueDate = LocalDate.of(year, month, 1)
                 .plusMonths(1)
@@ -855,18 +814,22 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                 supervisorId, approvalStatusID, startDate, endDate);
                     }
                 }else if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
-                    rows = ashaSupervisorLoginRepo.getAshasAtFacility(
-                            supervisorId, approvalStatusID, startDate, endDate);
+                    if("ASHA Supervisor".equalsIgnoreCase(roleName)){
+                        rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
+                                supervisorId, approvalStatusID, startDate, endDate);
+                    }
                 }
             } else {
                 if(supervisorstateCode.equals(StateCode.CG.getStateCode())){
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
-                                supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                                supervisorId, approvalStatusID, startDate, endDate);
                     }
                 }else if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
-                    rows = ashaSupervisorLoginRepo.getAshasAtFacility(
-                            supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                    if("ASHA Supervisor".equalsIgnoreCase(roleName)){
+                        rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
+                                supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                    }
                 }
 
 
@@ -903,7 +866,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             logger.info("ASHA_ID"+ashaId);
             List<Object[]> countList =null;
 
-            if(supervisorstateCode.equals(StateCode.CG.getStateCode())){
+            if(supervisorstateCode.equals(StateCode.CG.getStateCode()) || supervisorstateCode.equals(StateCode.AM.getStateCode())){
 
                 if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                     if(approvalStatusID.equals(106)){
@@ -935,18 +898,12 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                 }
 
-            }else  if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
-                countList = incentiveRecordRepo.getStatusCountByAshaId(ashaId, startDate, endDate);
-
             }
 
             Long totalAmount = null;
             if (userService.getUserDetail(ashaId) != null) {
                 Integer stateCode = userService.getUserDetail(ashaId).getStateId();
-                if(stateCode.equals(StateCode.AM.getStateCode())){
-                    totalAmount = incentiveRecordRepo.getTotalAmountByAsha(
-                            ashaId, startDate, endDate, approvalStatusID, stateCode);
-                }else if(stateCode.equals(StateCode.CG.getStateCode())){
+                if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
 
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         totalAmount = incentiveRecordRepo.getDefaultActivityTotalAmountByAsha(
@@ -962,18 +919,18 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
             }
             Integer stateCode = userService.getUserDetail(ashaId).getStateId();
-
-
+//
+//            if(){
+//                List<IncentiveActivityRecord> dbRecords =
+//                        incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
+//                incentiveActivityRecord=   dbRecords
+//                        .stream()
+//                        .filter(r -> approvalStatusID == 0 ||
+//                                approvalStatusID.equals(r.getApprovalStatus()))
+//                        .collect(Collectors.toList());
+//            }else
             List<IncentiveActivityRecord> incentiveActivityRecord = null;
-             if(stateCode.equals(StateCode.AM.getStateCode())){
-                 List<IncentiveActivityRecord> dbRecords =
-                         incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
-                 incentiveActivityRecord=   dbRecords
-                         .stream()
-                         .filter(r -> approvalStatusID == 0 ||
-                                 approvalStatusID.equals(r.getApprovalStatus()))
-                         .collect(Collectors.toList());
-             }else if(stateCode.equals(StateCode.CG.getStateCode())){
+             if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
                  List<IncentiveActivityRecord> dbRecords =
                          incentiveRecordRepo.getRecordsByAsha(ashaId, startDate, endDate);
 
@@ -1175,7 +1132,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                  .mapToLong(Long::longValue)
                                  .sum();
 
-                     } else if (approvalStatusID.equals(105)) {
+                     } else if (approvalStatusID.equals(101) || approvalStatusID.equals(105)) {
+
+                         // Verified tab for ASHA Supervisor: 105 (Supervisor approved) + 101 (ANM verified)
 
                          incentiveActivityRecord = dbRecords.stream()
                                  .filter(record ->
@@ -1192,6 +1151,12 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                          )
                                  )
                                  .collect(Collectors.toList());
+
+                         totalAmount = incentiveActivityRecord.stream()
+                                 .map(IncentiveActivityRecord::getAmount)
+                                 .filter(Objects::nonNull)
+                                 .mapToLong(Long::longValue)
+                                 .sum();
 
                      } else if (approvalStatusID.equals(106)) {
 
@@ -1421,7 +1386,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 logger.info("101={}, 102={}, 103={}, 101+105={}",
                         counts[0], counts[1], counts[2], counts[3]);
 
-                if(stateCode.equals(StateCode.CG.getStateCode())){
+                if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
                     if(roleName.equalsIgnoreCase("ANM")){
                         verified = counts[0] != null ? ((Number) counts[0]).longValue() : 0;
                         rejected = counts[2] != null ? ((Number) counts[2]).longValue() : 0;
@@ -1440,7 +1405,8 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
 
                     }else if(roleName.equalsIgnoreCase("ASHA Supervisor")) {
-                        verified = counts[0] != null ? ((Number) counts[0]).longValue() : 0;
+                        // Verified = 101 (ANM verified) + 105 (Supervisor approved), same as dashboard tile
+                        verified = counts[3] != null ? ((Number) counts[3]).longValue() : 0;
 
                         if(approvalStatusID.equals(106)){
                             unclaimedCount = counts[1] != null ? ((Number) counts[1]).longValue() : 0;
@@ -1611,11 +1577,20 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                  } else {
 
                      if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())) {
+                         if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                             updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
+                                     ashaId, 105, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId,
+                                     ashaSupervisorDetails.getUserName());
+                         }else if("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())){
 
-                         updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRange(
-                                 ashaId, approvalStatus, startDate, endDate,
-                                 approvalDate, ashaSupervisorUserId,
-                                 ashaSupervisorDetails.getUserName());
+                             updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRangeForDefaultActivity(
+                                     ashaId, approvalStatus, startDate, endDate,
+                                     approvalDate, ashaSupervisorUserId,
+                                     ashaSupervisorDetails.getUserName());
+
+                         }
+
 
                      } else if(ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())){
 
@@ -1660,17 +1635,18 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                      if (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())) {
                          if (incentiveIds != null && !incentiveIds.trim().isEmpty()) {
+                             List<Long> ids = Arrays.stream(incentiveIds.split(","))
+                                     .map(String::trim).filter(v -> !v.isEmpty())
+                                     .map(Long::valueOf).collect(Collectors.toList());
 
-                             for (String incentiveId : incentiveIds.split(",")) {
-
-                                 Long id = Long.parseLong(incentiveId.trim());
-
-                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveId(id, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
-
+                             if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveIds(
+                                         ids, ashaId, 105, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
+                             } else if ("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                                 updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveIds(
+                                         ids, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
                              }
                          }
-
-
                      } else if(ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())){
 
                          if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
@@ -1723,12 +1699,10 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                 boolean isApproved = !approvalStatus.equals(IncentiveApprovalStatus.REJECTED.getCode());
 
-                // Final approval: AM mein supervisor/CHO, CG mein sirf ANM
-                // (CG mein ASHA Supervisor ka status 105 intermediate hai, uspar payment nahi)
                 boolean isFinalApprover =
-                        ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
-                                || (ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode())
-                                && "ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName()));
+                        (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
+                                || ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode()))
+                                && "ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName());
 
                 if (isApproved && isFinalApprover) {
                     List<IncentiveActivityRecord> approvedRecords;
@@ -1844,8 +1818,16 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             period.setStart(first.toString());
             period.setEnd(first.withDayOfMonth(first.lengthOfMonth()).toString());
 
+            var employee = employeeMasterRepo.findUserByUserID(supervisorUserId);
+            if (employee == null || employee.getEmployeeID() == null) {
+                logger.error("Employee ID not found for verifier userId {}, payment not triggered for asha {}",
+                        supervisorUserId, ashaId);
+                return;
+            }
+
+
             VerifiedBy verifiedBy = new VerifiedBy();
-            verifiedBy.setEmployeeId("NRHM-22547");
+            verifiedBy.setEmployeeId(employeeMasterRepo.findUserByUserID(supervisorUserId).getEmployeeID());
             verifiedBy.setName(supervisor.getUserName());
 
             Map<Long, List<IncentiveActivityRecord>> byActivity =
@@ -1898,7 +1880,6 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 items.add(item);
             });
 
-            // Agar saare records ka activity code null tha
             if (items.isEmpty()) {
                 logger.info(
                         "No valid payment items found for asha {}, payment not triggered",
@@ -1923,7 +1904,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                             UUID.randomUUID().toString(),
                             "AMRIT",
                             period,
-                            String.valueOf(30638),
+                            String.valueOf(empId),
                             timestamp,
                             verifiedBy,
                             items

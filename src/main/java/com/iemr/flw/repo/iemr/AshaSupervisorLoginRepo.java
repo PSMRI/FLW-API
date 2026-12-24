@@ -121,7 +121,7 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 					"        AND iar.is_claimed = true " +
 					"        AND iar.approval_status IN (102, 105)) " +
 
-					"    OR (:approvalStatus = 105 " +
+					"    OR (:approvalStatus IN (101, 105) " +
 					"        AND iar.is_claimed = true " +
 					"        AND iar.approval_status IN (101, 105)) " +
 
@@ -129,7 +129,7 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 					"        AND iar.is_claimed = false " +
 					"        AND iar.approval_status = 102) " +
 
-					"    OR (:approvalStatus NOT IN (104, 105, 106) " +
+					"    OR (:approvalStatus NOT IN (101, 104, 105, 106) " +
 					"        AND iar.is_claimed = true " +
 					"        AND iar.approval_status = :approvalStatus) " +
 					")",
@@ -177,7 +177,7 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 					"        AND iar.is_claimed = true " +
 					"        AND iar.approval_status IN (102, 105)) " +
 
-					"    OR (:approvalStatus = 105 " +
+					"    OR (:approvalStatus IN (101, 105) " +
 					"        AND iar.is_claimed = true " +
 					"        AND iar.approval_status IN (101, 105)) " +
 
@@ -185,7 +185,7 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 					"        AND iar.is_claimed = false " +
 					"        AND iar.approval_status = 102) " +
 
-					"    OR (:approvalStatus NOT IN (104, 105, 106) " +
+					"    OR (:approvalStatus NOT IN (101, 104, 105, 106) " +
 					"        AND iar.is_claimed = true " +
 					"        AND iar.approval_status = :approvalStatus) " +
 					")",
