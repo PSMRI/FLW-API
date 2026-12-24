@@ -69,6 +69,49 @@ public class BeneficiaryController {
 
     }
 
+    // FLW-1250: households of the ASHA, members or not (Migrant households at 0/total included)
+    @RequestMapping(value = "/getHouseholdData", method = RequestMethod.POST)
+    @Operation(summary = "get households registered by the given ASHA, with migrant status and registered member count")
+    public String getHouseholdData(@RequestBody GetBenRequestHandler requestDTO,
+                                   @RequestHeader(value = "Authorization") String authorization) {
+        OutputResponse response = new OutputResponse();
+        try {
+            if (requestDTO == null) {
+                response.setError(5000, "Invalid/NULL request obj");
+                return response.toString();
+            }
+            String s = beneficiaryService.getHouseholdData(requestDTO);
+            if (s != null)
+                response.setResponse(s);
+            else
+                response.setError(5000, "No record found");
+        } catch (Exception e) {
+            logger.error("Error in get household data : " + e);
+            response.setError(5000, "Error in get household data : " + e.getMessage());
+        }
+        return response.toString();
+    }
+
+    // FLW-1250: Migrant In / Migrant Out history of one household. Body: {"houseoldId": 123}
+    @RequestMapping(value = "/getHouseholdMigrationLog", method = RequestMethod.POST)
+    @Operation(summary = "get the migration status history of a household, newest first")
+    public String getHouseholdMigrationLog(@RequestBody Map<String, Object> body,
+                                           @RequestHeader(value = "Authorization") String authorization) {
+        OutputResponse response = new OutputResponse();
+        try {
+            Object id = body == null ? null : body.get("houseoldId");
+            if (id == null) {
+                response.setError(5000, "houseoldId is required");
+                return response.toString();
+            }
+            response.setResponse(beneficiaryService.getHouseholdMigrationLog(new java.math.BigDecimal(id.toString()).longValue()));
+        } catch (Exception e) {
+            logger.error("Error in get household migration log : " + e);
+            response.setError(5000, "Error in get household migration log : " + e.getMessage());
+        }
+        return response.toString();
+    }
+
     @RequestMapping(value = {"/eye_surgery/saveAll"}, method = RequestMethod.POST)
     public ResponseEntity<?> saveEyeSurgery(@RequestBody List<EyeCheckupRequestDTO> eyeCheckupRequestDTOS, @RequestHeader(value = "JwtToken") String token) {
         Map<String, Object> response = new LinkedHashMap<>();

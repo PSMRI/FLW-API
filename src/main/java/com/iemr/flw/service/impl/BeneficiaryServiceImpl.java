@@ -61,6 +61,7 @@ import com.iemr.flw.domain.iemr.BenAnthropometryDetail;
 import com.iemr.flw.domain.iemr.BenPhysicalVitalDetail;
 import com.iemr.flw.repo.identity.BeneficiaryRepo;
 import com.iemr.flw.repo.identity.HouseHoldRepo;
+import com.iemr.flw.repo.identity.HouseholdMigrationLogRepo;
 import com.iemr.flw.repo.iemr.BenAnthropometryRepo;
 import com.iemr.flw.repo.iemr.BenPhysicalVitalRepo;
 import com.iemr.flw.service.BeneficiaryService;
@@ -84,6 +85,9 @@ public class BeneficiaryServiceImpl implements BeneficiaryService {
     private String getHealthID;
     @Autowired
     private BeneficiaryRepo beneficiaryRepo;
+
+    @Autowired
+    private HouseholdMigrationLogRepo householdMigrationLogRepo;
 
     @Autowired
     private HouseHoldRepo houseHoldRepo;
@@ -240,6 +244,69 @@ public class BeneficiaryServiceImpl implements BeneficiaryService {
 
     // timingLabel != null logs one [WORKLIST-TIMING] line per page (Stop TB village path) so camp-laptop
     // logs show where each page's time goes.
+    /**
+     * FLW-1250: households registered by the ASHA, with or without members, so a Migrant household at
+     * 0/4 (or any household whose members are not registered yet) comes back after a reinstall or on a
+     * new device. getBeneficiaryData returns a household only through one of its members. Same paging
+     * and ashaId / fromDate / toDate rules as getBeneficiaryData (dates on the household's LastModDate).
+     * Each item is the household record plus registeredMembers.
+     */
+    @Override
+    public String getHouseholdData(GetBenRequestHandler request) throws Exception {
+        if (request == null) {
+            throw new Exception("Invalid request");
+        }
+        if (request.getPageNo() == null || request.getPageNo() < 0) {
+            throw new Exception("Invalid page number");
+        }
+        if (request.getAshaId() == null) {
+            throw new Exception("Invalid/missing asha details");
+        }
+        String userName = beneficiaryRepo.getUserName(request.getAshaId());
+        if (userName == null || userName.isEmpty()) {
+            throw new Exception("Asha details not found, please contact administrator");
+        }
+        int pageSize = Integer.parseInt(door_to_door_page_size);
+        PageRequest pageRequest = PageRequest.of(request.getPageNo(), pageSize);
+        Page<RMNCHHouseHoldDetails> page;
+        if (request.getFromDate() != null && request.getToDate() != null) {
+            if (request.getFromDate().after(request.getToDate())) {
+                throw new Exception("Invalid date range");
+            }
+            page = houseHoldRepo.getHouseholdsByUserWithinDates(userName, request.getFromDate(),
+                    request.getToDate(), pageRequest);
+        } else {
+            page = houseHoldRepo.getHouseholdsByUser(userName, pageRequest);
+        }
+        if (!page.hasContent()) {
+            return null;
+        }
+        Gson gson = new GsonBuilder().setDateFormat("MMM dd, yyyy h:mm:ss a").create();
+        List<Map<String, Object>> data = new ArrayList<>();
+        for (RMNCHHouseHoldDetails household : page.getContent()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("houseoldId", household.getHouseoldId());
+            item.put("registeredMembers", household.getHouseoldId() == null ? 0
+                    : houseHoldRepo.countRegisteredMembers(household.getHouseoldId()));
+            item.put("householdDetails", household);
+            data.add(item);
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("data", data);
+        response.put("pageSize", pageSize);
+        response.put("totalPage", page.getTotalPages());
+        return gson.toJson(response);
+    }
+
+    @Override
+    public String getHouseholdMigrationLog(Long houseoldId) throws Exception {
+        if (houseoldId == null) {
+            throw new Exception("houseoldId is required");
+        }
+        Gson gson = new GsonBuilder().setDateFormat("MMM dd, yyyy h:mm:ss a").create();
+        return gson.toJson(householdMigrationLogRepo.getByHouseholdId(houseoldId));
+    }
+
     private String getMappingsForAddressIDs(List<RMNCHMBeneficiaryaddress> addressList, int totalPage,
                                             String authorisation, String timingLabel, long tStart) {
         long tBuildStart = System.currentTimeMillis();
