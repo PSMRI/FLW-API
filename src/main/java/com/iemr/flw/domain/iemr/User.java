@@ -132,6 +132,27 @@ public class User {
     private Integer serviceProviderID;
 
     @Expose
+    @Column(name = "gamificationEnabled")
+    private Boolean gamificationEnabled;
+
+    @Expose
+    @Column(name = "badgesEnabled")
+    private Boolean badgesMechanics;
+
+    @Expose
+    @Column(name = "RecapMechanicsEnabled")
+    private Boolean monthlyRecapMechanics;
+
+    @Expose
+    @Column(name = "NotificationEnabled")
+    private Boolean eveningNotifications;
+
+    @Expose
+    @Column(name = "consistencyEnabled")
+    private Boolean  consistencyDashboard;
+
+
+    @Expose
     @Column(name = "failed_attempt", insertable = false)
     private Integer failedAttempt;
 
