@@ -20,4 +20,10 @@ public interface IncentiveActivityDocRepo extends JpaRepository<IncentiveActivit
     @Modifying
     @Query("DELETE FROM IncentiveActivityDoc d WHERE d.incentiveRecordId = :recordId")
     int deleteByRecord(@Param("recordId") Long recordId);
+
+    /** Deletes the documents copied from the form, keeping those uploaded on the incentive (source = upload). */
+    @Modifying
+    @Query("DELETE FROM IncentiveActivityDoc d WHERE d.incentiveRecordId = :recordId "
+            + "AND (d.sourceTable IS NULL OR d.sourceTable <> :upload)")
+    int deleteFormDocs(@Param("recordId") Long recordId, @Param("upload") String upload);
 }
