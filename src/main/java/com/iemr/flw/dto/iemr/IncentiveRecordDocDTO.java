@@ -12,6 +12,8 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class IncentiveRecordDocDTO {
     private Long id;
+    /** incentive_activity_record.id the document belongs to. */
+    private Long incentiveId;
     /** Form table it was copied from, or INCENTIVE_UPLOAD when uploaded on the incentive. */
     private String sourceTable;
     /** True when uploaded from the incentive screen (/incentive/update). */
