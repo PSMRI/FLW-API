@@ -69,6 +69,14 @@ public class IncentiveDocSources {
         }
         // HBNC 42nd day, baby discharged from SNCU with low birth weight: SNCU discharge summary
         beneficiary("SNCU_LBW_FOLLOWUP", "t_hbnc_visit", "discharge_summary_image", "beneficiary_id");
+        // PNC visit: delivery discharge summary images, for the incentives the PNC visit creates (the family
+        // planning method chosen at PNC, high-risk postpartum care). FP_MALE_STER / FP_FEMALE_STER / FP_CONDOM
+        // also come from the eligible couple forms, which have no image: there the beneficiary's PNC images count.
+        for (String pnc : List.of("FP_MALE_STER", "FP_FEMALE_STER", "FP_PPS", "FP_CONDOM", "FP_PPIUCD",
+                "HIGH_RISK_POSTPARTUM_CARE", "HIGH_RISK_POSTPARTUM_HEALTH_CHECK")) {
+            beneficiary(pnc, "t_pnc_visit", "delivery_discharge_summary_image1, delivery_discharge_summary_image2, "
+                    + "delivery_discharge_summary_image3, delivery_discharge_summary_image4", "ben_id");
+        }
     }
 
     private static void meeting(String activity, String table, String columns, String ashaColumn, String dayExpr) {

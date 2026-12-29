@@ -1,5 +1,8 @@
 package com.iemr.flw.service.impl;
 
+import java.util.Base64;
+import org.springframework.web.multipart.MultipartFile;
+
 import com.iemr.flw.domain.iemr.IncentiveActivity;
 import com.iemr.flw.domain.iemr.IncentiveActivityDoc;
 import com.iemr.flw.domain.iemr.IncentiveActivityRecord;
@@ -43,13 +46,18 @@ import java.util.stream.Collectors;
  * <li>a document uploaded later: the pending sync re-checks not-eligible records every 30 minutes;</li>
  * <li>a document uploaded later through an API that sets isEligible itself: syncAfterCommit;</li>
  * <li>the payment request (SSD portal) carries the documents of each activity's records
- * (paymentDocs); a record whose documents were not copied yet is read from its form then.</li>
+ * (paymentDocs); a record whose documents were not copied yet is read from its form then;</li>
+ * <li>documents uploaded on the incentive itself (POST /incentive/update, uploadDocs) are kept with
+ * source_table = INCENTIVE_UPLOAD, are never replaced by the form sync, and make the record eligible.</li>
  * </ul>
  */
 @Service
 public class IncentiveDocService implements ApplicationContextAware {
 
     private static final Logger logger = LoggerFactory.getLogger(IncentiveDocService.class);
+
+    /** source_table of a document uploaded on the incentive (not taken from a form). */
+    public static final String UPLOAD_SOURCE = "INCENTIVE_UPLOAD";
     private static volatile ApplicationContext context;
 
     @Value("${incentive.doc.state-ids:5}")
@@ -172,15 +180,22 @@ public class IncentiveDocService implements ApplicationContextAware {
         return activity;
     }
 
-    /** Keeps incentive_activity_doc equal to the form's documents; returns the record's documents. */
+    /**
+     * Keeps the form documents in incentive_activity_doc equal to the form's; documents uploaded on
+     * the incentive stay. Returns all the record's documents (form, then uploaded).
+     */
     private List<IncentiveActivityDoc> saveDocs(IncentiveActivityRecord r, IncentiveActivity activity) {
         Long recordId = r.getId();
         List<IncentiveDocSources.Doc> docs = sources.find(activity.getName(), activity.getGroup(), r.getAshaId(), r);
         List<IncentiveActivityDoc> saved = docRepo.findByIncentiveRecordIdOrderByIdAsc(recordId);
-        if (same(saved, docs)) {
+        List<IncentiveActivityDoc> uploaded = saved.stream().filter(d -> UPLOAD_SOURCE.equals(d.getSourceTable()))
+                .collect(Collectors.toList());
+        List<IncentiveActivityDoc> fromForm = saved.stream().filter(d -> !UPLOAD_SOURCE.equals(d.getSourceTable()))
+                .collect(Collectors.toList());
+        if (same(fromForm, docs)) {
             return saved;
         }
-        docRepo.deleteByRecord(recordId);
+        docRepo.deleteFormDocs(recordId, UPLOAD_SOURCE);
         String benName = benName(r);
         Timestamp now = new Timestamp(System.currentTimeMillis());
         List<IncentiveActivityDoc> out = new ArrayList<>();
@@ -196,6 +211,62 @@ public class IncentiveDocService implements ApplicationContextAware {
             doc.setCreatedDate(now);
             out.add(docRepo.save(doc));
         }
+        out.addAll(uploaded);
+        return out;
+    }
+
+    /**
+     * POST /incentive/update: documents uploaded on an incentive from the incentive screen. Saves each
+     * file (Base64, as the forms store images) in incentive_activity_doc with the incentive, the
+     * beneficiary and source_table = INCENTIVE_UPLOAD, and sets the incentive's isEligible to true.
+     *
+     * @param recordId incentive_activity_record.id
+     * @param userId   ASHA sending it; when given it must be the incentive's ASHA
+     */
+    @Transactional
+    public Map<String, Object> uploadDocs(Long recordId, Integer userId, List<MultipartFile> files) {
+        if (recordId == null) {
+            throw new IllegalArgumentException("id (incentive record id) is required");
+        }
+        List<MultipartFile> uploads = files == null ? List.of()
+                : files.stream().filter(f -> f != null && !f.isEmpty()).collect(Collectors.toList());
+        if (uploads.isEmpty()) {
+            throw new IllegalArgumentException("No images provided");
+        }
+        IncentiveActivityRecord r = recordRepo.findById(recordId)
+                .orElseThrow(() -> new IllegalArgumentException("Incentive record " + recordId + " not found"));
+        if (userId != null && r.getAshaId() != null && !userId.equals(r.getAshaId())) {
+            throw new IllegalArgumentException("Incentive record " + recordId + " belongs to another ASHA");
+        }
+        String benName = benName(r);
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        for (MultipartFile file : uploads) {
+            String content;
+            try {
+                content = Base64.getEncoder().encodeToString(file.getBytes());
+            } catch (java.io.IOException e) {
+                throw new IllegalArgumentException("File " + file.getOriginalFilename() + " could not be read");
+            }
+            IncentiveActivityDoc doc = new IncentiveActivityDoc();
+            doc.setIncentiveRecordId(recordId);
+            doc.setActivityId(r.getActivityId());
+            doc.setAshaId(r.getAshaId());
+            doc.setBenId(r.getBenId() != null && r.getBenId() > 0 ? r.getBenId() : null);
+            doc.setBenName(benName);
+            doc.setSourceTable(UPLOAD_SOURCE);
+            doc.setDoc(content);
+            doc.setCreatedDate(now);
+            docRepo.save(doc);
+        }
+        // native update: only this column, no entity callbacks
+        em.createNativeQuery("UPDATE db_iemr.incentive_activity_record SET is_eligible = 1 WHERE id = :id")
+                .setParameter("id", recordId).executeUpdate();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("incentiveRecordId", recordId);
+        out.put("activityId", r.getActivityId());
+        out.put("documentsSaved", uploads.size());
+        out.put("documentsTotal", docRepo.findByIncentiveRecordIdOrderByIdAsc(recordId).size());
+        out.put("isEligible", true);
         return out;
     }
 

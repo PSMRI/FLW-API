@@ -797,78 +797,26 @@ public class IncentiveServiceImpl implements IncentiveService {
         }
     }
 
+    /**
+     * POST /incentive/update (multipart): documents uploaded on an incentive from the incentive screen.
+     * They are kept in incentive_activity_doc with the incentive and the beneficiary, and the incentive
+     * becomes eligible (IncentiveDocService.uploadDocs). id (or incentiveRecordId) is the incentive
+     * record id; moduleName / activityName are only logged. A bad request throws, so the controller
+     * answers with an error.
+     */
     @Override
     public String updateIncentive(PendingActivityDTO pendingActivityDTO) {
-        try {
-
-            if (pendingActivityDTO == null) {
-                return "Invalid request";
-            }
-
-//            Optional<IncentivePendingActivity> optional =
-//                    incentivePendingActivityRepository
-//                            .findByUserIdAndModuleNameAndActivityId(
-//                                    pendingActivityDTO.getUserId(),
-//                                    pendingActivityDTO.getModuleName(),
-//                                    pendingActivityDTO.getId()
-//                            );
-//
-//            if (!optional.isPresent()) {
-//                return "Record not found";
-//            }
-
-//            IncentivePendingActivity existing = optional.get();
-
-            if (pendingActivityDTO.getImages() == null ||
-                    pendingActivityDTO.getImages().isEmpty()) {
-                return "No images provided";
-            }
-
-            String module = pendingActivityDTO.getModuleName();
-
-            // 🔹 MAA MEETING
-            if ("MAA_MEETING".equalsIgnoreCase(module)) {
-                MaaMeetingRequestDTO dto = new MaaMeetingRequestDTO();
-                dto.setMeetingImages(
-                        pendingActivityDTO.getImages().toArray(new MultipartFile[0])
-                );
-
-                //maaMeetingService.updateMeeting(dto);
-                return "Updated successfully";
-            }
-
-            // 🔹 HBNC
-            if ("HBNC".equalsIgnoreCase(module)) {
-//                childCareService.updateHbncFromFileUpload(
-//                        pendingActivityDTO.getImages().toArray(new MultipartFile[0]),
-//                        pendingActivityDTO.getId(),
-//                        existing.getRecordId()
-//                );
-                return "Updated successfully";
-            }
-
-            // 🔹 UWIN SESSION
-            if ("UWIN".equalsIgnoreCase(module)) {
-                UwinSessionRequestDTO dto = new UwinSessionRequestDTO();
-                dto.setAttachments(
-                        pendingActivityDTO.getImages().toArray(new MultipartFile[0])
-                );
-
-//                uwinSessionService.updateSession(
-//                        dto,
-//                        existing.getRecordId(),
-//                        pendingActivityDTO.getId()
-//                );
-
-                return "Updated successfully";
-            }
-
-            return "No matching module found";
-
-        } catch (Exception e) {
-            logger.error("Error in updateIncentive", e);
-            return "Error: " + e.getMessage();
+        if (pendingActivityDTO == null) {
+            throw new IllegalArgumentException("Invalid request");
         }
+        Long recordId = pendingActivityDTO.getIncentiveRecordId() != null ? pendingActivityDTO.getIncentiveRecordId()
+                : pendingActivityDTO.getId();
+        logger.info("Incentive document upload: record {}, user {}, module {}, activity {}, files {}", recordId,
+                pendingActivityDTO.getUserId(), pendingActivityDTO.getModuleName(), pendingActivityDTO.getActivityName(),
+                pendingActivityDTO.getImages() == null ? 0 : pendingActivityDTO.getImages().size());
+        Map<String, Object> result = incentiveDocService.uploadDocs(recordId, pendingActivityDTO.getUserId(),
+                pendingActivityDTO.getImages());
+        return new Gson().toJson(result);
     }
 
 

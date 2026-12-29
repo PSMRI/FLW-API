@@ -233,9 +233,12 @@ public class IncentiveController {
                     response.setError(500, "No record found");
             } else
                 response.setError(500, "Invalid/NULL request obj");
+        } catch (IllegalArgumentException e) {
+            logger.warn("Incentive document upload refused: " + e.getMessage());
+            response.setError(400, e.getMessage());
         } catch (Exception e) {
-            logger.error("Error in high risk assessment data : " + e);
-            response.setError(500, "Error in high risk assessment data : " + e);
+            logger.error("Error in incentive document upload : " + e);
+            response.setError(500, "Error in incentive document upload : " + e.getMessage());
         }
         return response.toString();
 
