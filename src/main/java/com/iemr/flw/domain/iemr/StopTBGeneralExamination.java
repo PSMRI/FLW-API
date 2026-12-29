@@ -35,6 +35,14 @@ public class StopTBGeneralExamination {
     @Column(name = "random_blood_sugar")
     private Double randomBloodSugar;
 
+    // SpO2 in %, whole number
+    @Column(name = "spo2")
+    private Integer spo2;
+
+    // Haemoglobin in g/dL, one decimal place
+    @Column(name = "haemoglobin")
+    private Double haemoglobin;
+
     // Clinical signs — ID + label ("PRESENT" / "ABSENT")
     @Column(name = "pallor_id")
     private Integer pallorId;
