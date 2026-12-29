@@ -424,16 +424,30 @@ public class IncentiveServiceImpl implements IncentiveService {
             Map<Long, List<IncentiveActivityDoc>> byRecord = incentiveDocService.docsByRecordIds(
                     dtos.stream().map(IncentiveRecordDTO::getId).filter(Objects::nonNull).collect(Collectors.toList()));
             for (IncentiveRecordDTO dto : dtos) {
-                List<IncentiveRecordDocDTO> docs = new ArrayList<>();
-                for (IncentiveActivityDoc d : byRecord.getOrDefault(dto.getId(), Collections.emptyList())) {
-                    docs.add(new IncentiveRecordDocDTO(d.getId(), d.getSourceTable(),
-                            IncentiveDocService.UPLOAD_SOURCE.equals(d.getSourceTable()), d.getBenId(), d.getBenName(),
-                            d.getDoc(), d.getCreatedDate()));
-                }
-                dto.setDocuments(docs);
+                dto.setDocuments(toDocDTOs(byRecord.getOrDefault(dto.getId(), Collections.emptyList())));
             }
         } catch (RuntimeException e) {
             logger.error("Incentive documents could not be added to the incentive list", e);
+        }
+    }
+
+    private static List<IncentiveRecordDocDTO> toDocDTOs(List<IncentiveActivityDoc> docs) {
+        List<IncentiveRecordDocDTO> out = new ArrayList<>();
+        for (IncentiveActivityDoc d : docs) {
+            out.add(new IncentiveRecordDocDTO(d.getId(), d.getIncentiveRecordId(), d.getSourceTable(),
+                    IncentiveDocService.UPLOAD_SOURCE.equals(d.getSourceTable()), d.getBenId(), d.getBenName(),
+                    d.getDoc(), d.getCreatedDate()));
+        }
+        return out;
+    }
+
+    /** Documents of the given incentive records, grouped by record id; empty map on failure. */
+    private Map<Long, List<IncentiveActivityDoc>> docsOf(Collection<Long> recordIds) {
+        try {
+            return incentiveDocService.docsByRecordIds(recordIds);
+        } catch (RuntimeException e) {
+            logger.error("Incentive documents could not be read", e);
+            return Collections.emptyMap();
         }
     }
 
@@ -598,6 +612,10 @@ public class IncentiveServiceImpl implements IncentiveService {
 
         List<Map<String, Object>> result = new ArrayList<>();
 
+        // proof documents of all the claims listed, in one query
+        Map<Long, List<IncentiveActivityDoc>> docsByRecord = docsOf(
+                records.stream().map(IncentiveActivityRecord::getId).filter(Objects::nonNull).collect(Collectors.toList()));
+
         for (Map.Entry<Long, List<IncentiveActivityRecord>> entry : grouped.entrySet()) {
 
             Long activityId = entry.getKey();
@@ -628,6 +646,13 @@ public class IncentiveServiceImpl implements IncentiveService {
             map.put("documentRequired", IncentiveActivityKinds.hasDocument(activity.getName()));
             map.put("claimCount", list.size());
             map.put("totalAmount", total);
+            // documents of all this activity's claims (each says its incentiveId)
+            List<IncentiveActivityDoc> activityDocs = new ArrayList<>();
+            for (IncentiveActivityRecord r : list) {
+                activityDocs.addAll(docsByRecord.getOrDefault(r.getId(), Collections.emptyList()));
+            }
+            map.put("documentCount", activityDocs.size());
+            map.put("documents", toDocDTOs(activityDocs));
             map.put("amount", activity.getRate());
 
             if (isCG) {
@@ -813,6 +838,8 @@ public class IncentiveServiceImpl implements IncentiveService {
                 return modelMapper.map(r, IncentiveRecordDTO.class);
 
             }).collect(Collectors.toList());
+
+            attachDocuments(dtos);
 
             return new GsonBuilder()
                     .setDateFormat("MMM dd, yyyy h:mm:ss a")
