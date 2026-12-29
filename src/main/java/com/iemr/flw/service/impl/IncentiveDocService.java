@@ -352,6 +352,29 @@ public class IncentiveDocService implements ApplicationContextAware {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Documents of the given incentive records, grouped by record id, oldest first. One query per
+     * 500 records; the ids are written into the SQL as numbers (Hibernate 6.4 here fails on
+     * IN (:list) bindings, see WorklistPagePrefetch) and are Long values, so only digits get in.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, List<IncentiveActivityDoc>> docsByRecordIds(Collection<Long> recordIds) {
+        Map<Long, List<IncentiveActivityDoc>> out = new LinkedHashMap<>();
+        List<Long> ids = recordIds == null ? List.of()
+                : recordIds.stream().filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        for (int i = 0; i < ids.size(); i += 500) {
+            String in = ids.subList(i, Math.min(ids.size(), i + 500)).stream().map(String::valueOf)
+                    .collect(Collectors.joining(","));
+            @SuppressWarnings("unchecked")
+            List<IncentiveActivityDoc> rows = em.createNativeQuery("SELECT * FROM db_iemr.incentive_activity_doc "
+                    + "WHERE incentive_record_id IN (" + in + ") ORDER BY id", IncentiveActivityDoc.class).getResultList();
+            for (IncentiveActivityDoc d : rows) {
+                out.computeIfAbsent(d.getIncentiveRecordId(), k -> new ArrayList<>()).add(d);
+            }
+        }
+        return out;
+    }
+
     /** ASHA of a state in incentive.doc.state-ids (default 5). */
     boolean appliesTo(Integer ashaId) {
         if (ashaId == null) {
