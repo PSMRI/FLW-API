@@ -1,6 +1,7 @@
 package com.iemr.flw.dto.iemr;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.iemr.flw.domain.iemr.IncentiveDoc;
 
 import java.util.List;
 
@@ -25,6 +26,8 @@ public  class PaymentRequest {
 
         @JsonProperty("items")
         public List<PaymentItem> items;
+
+
 
         public PaymentRequest() {}
 

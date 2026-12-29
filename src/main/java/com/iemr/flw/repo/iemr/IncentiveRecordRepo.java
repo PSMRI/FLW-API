@@ -38,6 +38,12 @@ public interface IncentiveRecordRepo extends JpaRepository<IncentiveActivityReco
 
     Optional<IncentiveActivityRecord> findById(Long id);
 
+    /** Records of an activity for a beneficiary and ASHA whose start date falls in [from, to). */
+    @Query("SELECT COUNT(r) FROM IncentiveActivityRecord r WHERE r.activityId = :activityId AND r.benId = :benId "
+            + "AND r.ashaId = :ashaId AND r.startDate >= :from AND r.startDate < :to")
+    long countRecordsOfBenInPeriod(@Param("activityId") Long activityId, @Param("benId") Long benId,
+            @Param("ashaId") Integer ashaId, @Param("from") Timestamp from, @Param("to") Timestamp to);
+
     @Query("SELECT record FROM IncentiveActivityRecord record WHERE record.ashaId = :ashaId ORDER BY record.id DESC")
     List<IncentiveActivityRecord> findRecordsByAshaOrderByIdDesc(@Param("ashaId") Integer ashaId);
 

@@ -166,6 +166,57 @@ public class IncentiveController {
         return response.toString();
     }
 
+    @Autowired
+    private com.iemr.flw.service.impl.IncentiveClaimDocumentService claimDocumentService;
+
+    @Operation(summary = "Utprerona claim review: line list of an ASHA's claimed activity in a month with the supporting "
+            + "documents of each claim. Body {userId (ASHA), activityId, month, year, incentiveId?, withContent?}. "
+            + "withContent=false (default) returns documentCount only; send incentiveId + withContent=true to view. "
+            + "ASHA Supervisor, ANM, CHO or the ASHA herself.")
+    @PostMapping(value = "/claimDocuments")
+    public ResponseEntity<?> getClaimDocuments(@RequestBody Map<String, Object> body,
+            @RequestHeader(value = "JwtToken") String token) {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            Integer callerId = jwtUtil.extractUserId(token);
+            Object incentiveId = body.get("incentiveId");
+            Object withContent = body.get("withContent");
+            Map<String, Object> data = claimDocumentService.claimDocuments(callerId, toInt(body.get("userId")),
+                    toLong(body.get("activityId")), toInt(body.get("month")), toInt(body.get("year")),
+                    toLong(incentiveId), withContent != null && Boolean.parseBoolean(withContent.toString()));
+            response.put("statusCode", 200);
+            response.put("data", data);
+            return ResponseEntity.ok(response);
+        } catch (SecurityException e) {
+            response.put("statusCode", 403);
+            response.put("errorMessage", e.getMessage());
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
+        } catch (IllegalArgumentException e) {
+            response.put("statusCode", 400);
+            response.put("errorMessage", e.getMessage());
+            return ResponseEntity.badRequest().body(response);
+        } catch (Exception e) {
+            logger.error("Error in claimDocuments", e);
+            response.put("statusCode", 500);
+            response.put("errorMessage", "Error in claim documents: " + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+        }
+    }
+
+    private static Integer toInt(Object v) {
+        if (v == null || v.toString().isBlank()) {
+            return null;
+        }
+        return v instanceof Number n ? n.intValue() : Integer.valueOf(v.toString().trim());
+    }
+
+    private static Long toLong(Object v) {
+        if (v == null || v.toString().isBlank()) {
+            return null;
+        }
+        return v instanceof Number n ? n.longValue() : Long.valueOf(v.toString().trim());
+    }
+
     @RequestMapping(value = {"/update"}, method = RequestMethod.POST, consumes = {"multipart/form-data"})
     public String updateIncentive(@ModelAttribute  PendingActivityDTO requestDTO) {
         OutputResponse response = new OutputResponse();

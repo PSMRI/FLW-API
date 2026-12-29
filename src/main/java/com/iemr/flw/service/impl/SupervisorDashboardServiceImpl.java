@@ -50,6 +50,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
     private IncentivesRepo incentivesRepo;
 
     @Autowired
+    private IncentiveDocService incentiveDocService;
+
+    @Autowired
     private JwtUtil jwtUtil;
 
     @Autowired
@@ -1876,6 +1879,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                 item.setCount(String.valueOf(count));
                 item.setIncentiveAmount(String.valueOf(total));
+                item.setIncentiveDocs(incentiveDocService.paymentDocs(recs));
 
                 items.add(item);
             });

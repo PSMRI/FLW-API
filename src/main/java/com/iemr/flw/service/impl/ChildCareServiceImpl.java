@@ -1373,7 +1373,10 @@ public class ChildCareServiceImpl implements ChildCareService {
             updateIncentive(incentiveRecordId);
 
         }
-        return hbncVisitRepo.save(existingHbncVisit);
+        HbncVisit saved = hbncVisitRepo.save(existingHbncVisit);
+        // copy the SNCU discharge summary to the incentive (sent to the SSD portal) and set isEligible
+        IncentiveDocService.syncAfterCommit(incentiveRecordId);
+        return saved;
     }
 
     private void updateIncentive(Long id) {
