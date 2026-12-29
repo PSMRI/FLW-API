@@ -134,6 +134,8 @@ public class StopTBServiceImpl implements StopTBService {
             exam.setSystolicBP(getInt(data, "systolicBP"));
             exam.setDiastolicBP(getInt(data, "diastolicBP"));
             exam.setRandomBloodSugar(getDouble(data, "randomBloodSugar"));
+            exam.setSpo2(getInt(data, "spo2"));
+            exam.setHaemoglobin(getDouble(data, "haemoglobin"));
             exam.setPallorId(getInt(data, "pallorId"));
             exam.setPallor(getString(data, "pallor"));
             exam.setIcterusId(getInt(data, "icterusId"));
@@ -203,6 +205,8 @@ public class StopTBServiceImpl implements StopTBService {
         m.put("systolicBP", e.getSystolicBP());
         m.put("diastolicBP", e.getDiastolicBP());
         m.put("randomBloodSugar", e.getRandomBloodSugar());
+        m.put("spo2", e.getSpo2());
+        m.put("haemoglobin", e.getHaemoglobin());
         m.put("pallorId", e.getPallorId());
         m.put("pallor", e.getPallor());
         m.put("icterusId", e.getIcterusId());
