@@ -405,8 +405,36 @@ public class IncentiveServiceImpl implements IncentiveService {
             return modelMapper.map(entry, IncentiveRecordDTO.class);
         }).collect(Collectors.toList());
 
+        attachDocuments(finalDtos);
+
         Gson gson = new GsonBuilder().setDateFormat("MMM dd, yyyy h:mm:ss a").create();
         return gson.toJson(finalDtos);
+    }
+
+    /**
+     * Each incentive's proof documents (incentive_activity_doc: copied from its form, or uploaded on
+     * the incentive), in one query for the whole list. A failure leaves the documents empty and the
+     * list is still returned.
+     */
+    private void attachDocuments(List<IncentiveRecordDTO> dtos) {
+        if (dtos == null || dtos.isEmpty()) {
+            return;
+        }
+        try {
+            Map<Long, List<IncentiveActivityDoc>> byRecord = incentiveDocService.docsByRecordIds(
+                    dtos.stream().map(IncentiveRecordDTO::getId).filter(Objects::nonNull).collect(Collectors.toList()));
+            for (IncentiveRecordDTO dto : dtos) {
+                List<IncentiveRecordDocDTO> docs = new ArrayList<>();
+                for (IncentiveActivityDoc d : byRecord.getOrDefault(dto.getId(), Collections.emptyList())) {
+                    docs.add(new IncentiveRecordDocDTO(d.getId(), d.getSourceTable(),
+                            IncentiveDocService.UPLOAD_SOURCE.equals(d.getSourceTable()), d.getBenId(), d.getBenName(),
+                            d.getDoc(), d.getCreatedDate()));
+                }
+                dto.setDocuments(docs);
+            }
+        } catch (RuntimeException e) {
+            logger.error("Incentive documents could not be added to the incentive list", e);
+        }
     }
 
 

@@ -65,6 +65,9 @@ public class IncentiveRecordDTO {
     private String syncedBy;
     private Timestamp syncedDate;
 
+    /** Proof documents of this incentive (one incentive can have many); empty when none. */
+    private java.util.List<IncentiveRecordDocDTO> documents = new java.util.ArrayList<>();
+
 
 
 }
