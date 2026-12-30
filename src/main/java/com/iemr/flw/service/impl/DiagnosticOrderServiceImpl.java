@@ -493,7 +493,11 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                                                    boolean updateReferral) throws Exception {
         Optional<DiagnosticResult> existingMain = mainResult(order);
         Optional<DiagnosticResult> existingRif = rifResult(order);
-        boolean hasRif = hasRifData(pollResult);
+        // An old separate MDR_RIF order has a single row: its own result IS the RIF result. Saving the RIF part
+        // as well would write that same row twice, the second time with an empty result while the vendor's test
+        // is still waiting.
+        boolean ownRowIsRif = isLegacyRifOrder(order);
+        boolean hasRif = !ownRowIsRif && hasRifData(pollResult);
         // The MTB result no longer calls for RIF (e.g. the vendor corrected a positive to negative) and
         // no RIF result came with it: the stored RIF row is stale and is invalidated below.
         boolean dropRif = existingRif.isPresent() && !hasRif && rifNoLongerNeeded(order, pollResult.getResultSummary());
@@ -527,6 +531,9 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
             }
             row.setTbPresence(pollResult.getTbPresence());
             row.setTbConfidence(pollResult.getTbConfidence());
+            if (ownRowIsRif && hasRifData(pollResult)) {
+                row.setDrugResistancePresence(pollResult.getDrugResistancePresence());
+            }
             // mainDeviceId is the recorded device when there is one, so a recorded device is never replaced.
             if (mainDeviceId != null) row.setDeviceId(mainDeviceId);
         });
@@ -672,6 +679,11 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         String status = blankToNull(row.getProviderStatus());
         return status != null && !DiagnosticOrderStatus.PENDING.name().equalsIgnoreCase(status)
                 && !DiagnosticOrderStatus.MANUAL_ENTRY.name().equalsIgnoreCase(status);
+    }
+
+    // Placed before MDR RIF moved onto the MTB order: a separate order whose only test is MDR RIF.
+    private static boolean isLegacyRifOrder(DiagnosticOrder order) {
+        return DiagnosticOrderType.MDR_RIF.name().equals(order.getOrderType());
     }
 
     // The MDR RIF row of an MTB/MTB_PLUS order, once its RIF test exists.
@@ -891,7 +903,8 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
     private boolean overwriteWithVendorResult(DiagnosticOrder order, DiagnosticPollResult vendor) throws Exception {
         boolean superseded = isSuperseded(order);
         DiagnosticResult storedMain = mainResult(order).orElse(null);
-        DiagnosticResult storedRif = rifResult(order).orElse(null);
+        boolean legacyRif = isLegacyRifOrder(order);
+        DiagnosticResult storedRif = legacyRif ? storedMain : rifResult(order).orElse(null);
         String storedSummary = storedMain != null ? storedMain.getResultSummary() : null;
         String storedRifSummary = storedRif != null ? storedRif.getResultSummary() : null;
 
@@ -902,7 +915,10 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         boolean rifChanged = vendorRif != null && !vendorRif.equalsIgnoreCase(
                 storedRifSummary == null ? "" : storedRifSummary.trim());
         // A RIF status change with no RIF result (e.g. the vendor's RIF test FAILED) counts too.
-        String vendorRifStatus = vendor.getDrugResistanceStatus();
+        // But when the vendor has no RIF result, its status (still waiting, or FAILED) must not replace that of a
+        // RIF result already stored (entered by hand); on an old separate MDR_RIF order it is never used.
+        boolean keepStoredRifStatus = vendorRif == null && (legacyRif || blankToNull(storedRifSummary) != null);
+        String vendorRifStatus = keepStoredRifStatus ? null : vendor.getDrugResistanceStatus();
         boolean rifStatusChanged = vendorRifStatus != null && !vendorRifStatus.equalsIgnoreCase(
                 storedRif != null && storedRif.getProviderStatus() != null ? storedRif.getProviderStatus() : "");
         // The vendor's MTB test status goes with the vendor's MTB result: used (and compared) only when
@@ -949,13 +965,16 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
                 : vendorRif != null ? DiagnosticOrderStatus.COMPLETED.name()
                 : (keptRif != null ? keptRif.getProviderStatus() : null);
 
-        // Same rules as the poll. A test the vendor reports FAILED makes the order FAILED; an invalid result
+        // Same rules as the poll. A test the vendor reports FAILED makes the order FAILED (not its RIF test when a
+        // RIF result is already stored: that result stands); an invalid result
         // (X-ray "AI Invalid ...", MTB or RIF "Error-2" / "Invalid/Error") closes it and the test is retaken on a
         // new order.
         // Otherwise it stays COMPLETED: a positive MTB with no RIF yet is picked up again by the
         // back-fill until the vendor's RIF report arrives.
         boolean trueNat = TrueNatResultRules.isTrueNat(order.getOrderType());
-        DiagnosticOrderStatus status = trueNat && DiagnosticOrderStatus.FAILED.equals(vendor.getStatus())
+        boolean onlyRifFailed = keepStoredRifStatus
+                && !DiagnosticOrderStatus.FAILED.name().equalsIgnoreCase(vendor.getMainStatus());
+        DiagnosticOrderStatus status = trueNat && DiagnosticOrderStatus.FAILED.equals(vendor.getStatus()) && !onlyRifFailed
                 ? DiagnosticOrderStatus.FAILED : DiagnosticOrderStatus.COMPLETED;
         // The vendor's response (the provider has removed the inline file content); the stored one if none.
         String rawResponseJson = vendor.getRawResponseJson() != null ? vendor.getRawResponseJson()
@@ -967,7 +986,11 @@ public class DiagnosticOrderServiceImpl implements DiagnosticOrderService {
         // The vendor's TrueNat devices; processResult keeps a device already recorded (X-ray uses the env one).
         merged.setMainDeviceId(blankToNull(vendor.getMainDeviceId()));
         merged.setDrugResistanceDeviceId(blankToNull(vendor.getDrugResistanceDeviceId()));
-        if (status == DiagnosticOrderStatus.COMPLETED && isInvalidPollResult(order, merged)) {
+        // Only an invalid result the vendor itself sent closes the order: one already stored (entered by hand)
+        // must not close it, and raise a retest, because some other value of the order changed.
+        boolean vendorInvalid = isInvalidResult(order.getOrderType(), vendorSummary, SPUTUM_INVALID_POLLED_RESULT)
+                || (trueNat && isInvalidRifResult(vendorRif));
+        if (status == DiagnosticOrderStatus.COMPLETED && vendorInvalid) {
             merged.setStatus(DiagnosticOrderStatus.CLOSED);
         }
         status = merged.getStatus();
