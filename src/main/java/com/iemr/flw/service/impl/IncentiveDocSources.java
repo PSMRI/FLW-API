@@ -190,6 +190,48 @@ public class IncentiveDocSources {
         return List.of(v);
     }
 
+    /** Meeting tables with a participant count: table, ASHA column, meeting day expression. */
+    private static final Map<String, String[]> PARTICIPANT_SOURCES = Map.of(
+            "FP_SAAS_BAHU", new String[] { "sammelan_record", "asha_id", "DATE(meeting_date)" },
+            "MAA_QUARTERLY_MEETING", new String[] { "maa_meeting", "asha_id", "meeting_date" });
+
+    /** True when the activity's claim is a meeting whose participant count is kept. */
+    public boolean hasParticipants(String activityName) {
+        return PARTICIPANT_SOURCES.containsKey(normalise(activityName));
+    }
+
+    /**
+     * Participant count of the ASHA's meeting on each day (the day only, not the time). Two meetings
+     * on one day: the one with the lowest id, as the claim is created from the first one. Days with
+     * no meeting are left out.
+     */
+    public Map<java.time.LocalDate, Integer> participantsByDay(String activityName, Integer ashaId,
+            Collection<java.time.LocalDate> days) {
+        Map<java.time.LocalDate, Integer> out = new HashMap<>();
+        String[] src = PARTICIPANT_SOURCES.get(normalise(activityName));
+        if (src == null || ashaId == null || days == null || days.isEmpty()) {
+            return out;
+        }
+        List<java.sql.Date> sqlDays = new ArrayList<>();
+        days.forEach(d -> sqlDays.add(java.sql.Date.valueOf(d)));
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = em.createNativeQuery("SELECT " + src[2] + ", participants FROM db_iemr." + src[0]
+                + " WHERE " + src[1] + " = :asha AND " + src[2] + " IN (:days) ORDER BY id")
+                .setParameter("asha", ashaId).setParameter("days", sqlDays).getResultList();
+        for (Object[] r : rows) {
+            if (r[0] == null) {
+                continue;
+            }
+            java.time.LocalDate day = r[0] instanceof java.sql.Date ? ((java.sql.Date) r[0]).toLocalDate()
+                    : r[0] instanceof java.time.LocalDate ? (java.time.LocalDate) r[0]
+                    : java.time.LocalDate.parse(r[0].toString().substring(0, 10));
+            if (!out.containsKey(day) && r[1] != null) {
+                out.put(day, ((Number) r[1]).intValue());
+            }
+        }
+        return out;
+    }
+
     static String normalise(String name) {
         return name == null ? "" : name.trim().toUpperCase(Locale.ROOT);
     }
