@@ -53,6 +53,8 @@ public class IncentiveServiceImpl implements IncentiveService {
     @Autowired
     private IncentiveDocService incentiveDocService;
     @Autowired
+    private IncentiveDocSources incentiveDocSources;
+    @Autowired
     private IncentiveRecordRepo recordRepo;
     @Autowired
     private IncentivePendingActivityRepository incentivePendingActivityRepository;
@@ -416,6 +418,31 @@ public class IncentiveServiceImpl implements IncentiveService {
      * the incentive), in one query for the whole list. A failure leaves the documents empty and the
      * list is still returned.
      */
+    /**
+     * Supervisor / ANM claim screen: participants of the meeting each claim is for (Saas Bahu
+     * Sammelan, MAA meeting), matched by ASHA and the day of the claim's start date. Left null when
+     * the activity is not such a meeting or no meeting is found; a failure never breaks the list.
+     */
+    private void attachParticipants(List<IncentiveRecordDTO> dtos, String activityName, Integer ashaId) {
+        if (dtos == null || dtos.isEmpty() || !incentiveDocSources.hasParticipants(activityName)) {
+            return;
+        }
+        try {
+            Set<LocalDate> days = dtos.stream()
+                    .filter(d -> d.getStartDate() != null)
+                    .map(d -> d.getStartDate().toLocalDateTime().toLocalDate())
+                    .collect(Collectors.toSet());
+            Map<LocalDate, Integer> byDay = incentiveDocSources.participantsByDay(activityName, ashaId, days);
+            for (IncentiveRecordDTO d : dtos) {
+                if (d.getStartDate() != null) {
+                    d.setParticipants(byDay.get(d.getStartDate().toLocalDateTime().toLocalDate()));
+                }
+            }
+        } catch (Exception e) {
+            logger.error("Could not attach meeting participants for activity {}: {}", activityName, e.getMessage(), e);
+        }
+    }
+
     private void attachDocuments(List<IncentiveRecordDTO> dtos) {
         if (dtos == null || dtos.isEmpty()) {
             return;
@@ -840,6 +867,7 @@ public class IncentiveServiceImpl implements IncentiveService {
             }).collect(Collectors.toList());
 
             attachDocuments(dtos);
+            attachParticipants(dtos, activity != null ? activity.getName() : null, request.getUserId());
 
             return new GsonBuilder()
                     .setDateFormat("MMM dd, yyyy h:mm:ss a")

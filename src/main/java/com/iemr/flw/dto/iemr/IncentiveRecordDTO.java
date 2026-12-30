@@ -68,6 +68,12 @@ public class IncentiveRecordDTO {
     /** Proof documents of this incentive (one incentive can have many); empty when none. */
     private java.util.List<IncentiveRecordDocDTO> documents = new java.util.ArrayList<>();
 
+    /**
+     * Participants of the meeting the claim is for (Saas Bahu Sammelan, MAA meeting). Null, and left
+     * out of the JSON, when the claim is not a meeting or no meeting is found.
+     */
+    private Integer participants;
+
 
 
 }
