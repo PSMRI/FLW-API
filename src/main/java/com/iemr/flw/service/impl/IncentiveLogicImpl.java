@@ -5,6 +5,8 @@ import com.iemr.flw.domain.iemr.IncentiveActivityRecord;
 import com.iemr.flw.masterEnum.GroupName;
 import com.iemr.flw.masterEnum.StateCode;
 import com.iemr.flw.repo.identity.BeneficiaryRepo;
+import com.iemr.flw.repo.iemr.EligibleCoupleRegisterRepo;
+import com.iemr.flw.repo.iemr.IFAFormSubmissionRepository;
 import com.iemr.flw.repo.iemr.IncentiveRecordRepo;
 import com.iemr.flw.repo.iemr.IncentivesRepo;
 import com.iemr.flw.repo.iemr.UserServiceRoleRepo;
@@ -41,6 +43,12 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
 
     @Autowired
     private BeneficiaryRepo beneficiaryRepo;
+
+    @Autowired
+    private EligibleCoupleRegisterRepo eligibleCoupleRegisterRepo;
+
+    @Autowired
+    private IFAFormSubmissionRepository ifaFormSubmissionRepository;
 
     @Override
     public IncentiveActivityRecord incentiveForLeprosyPaucibacillaryConfirmed(
@@ -459,6 +467,64 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
             logger.error("Check IFA Exception: ", e);
             return null;
         }    }
+
+    /**
+     * NATIONAL_IRON_PLUS for Assam (AMM-2605): Rs. rate (50) once a month per ASHA, in the month of
+     * the iron tablet distribution, when distinct women given iron tablets that month / eligible
+     * couples registered by her up to the month end * 100 >= 25. A zero denominator gives no
+     * claim. The record has benId 0, start = first and end = last day of the month.
+     */
+    @Override
+    public IncentiveActivityRecord nationalIronPlusMonthly(Integer userId, java.time.LocalDate dayOfMonth) {
+        try {
+            if (userId == null || dayOfMonth == null) {
+                return null;
+            }
+            Integer stateCode = userService.getUserDetail(userId).getStateId();
+            if (!Integer.valueOf(StateCode.AM.getStateCode()).equals(stateCode)) {
+                return null;
+            }
+            IncentiveActivity activity = incentivesRepo.findIncentiveMasterByNameAndGroup(
+                    "NATIONAL_IRON_PLUS", GroupName.CHILD_HEALTH.getDisplayName());
+            if (activity == null) {
+                logger.info("No IncentiveActivity found for name: NATIONAL_IRON_PLUS and group: {}",
+                        GroupName.CHILD_HEALTH.getDisplayName());
+                return null;
+            }
+            java.time.LocalDate monthStart = dayOfMonth.withDayOfMonth(1);
+            java.time.LocalDate monthEnd = monthStart.withDayOfMonth(monthStart.lengthOfMonth());
+            java.time.LocalDate nextMonthStart = monthStart.plusMonths(1);
+            Timestamp startTs = Timestamp.valueOf(monthStart.atStartOfDay());
+
+            IncentiveActivityRecord existing = incentiveRecordRepo.findRecordByActivityIdCreatedDateBenId(
+                    activity.getId(), startTs, 0L, userId);
+            if (existing != null) {
+                return existing;
+            }
+            String userName = userServiceRoleRepo.getUserNamedByUserId(userId);
+            if (userName == null) {
+                return null;
+            }
+            Long den = eligibleCoupleRegisterRepo.countEligibleCouplesUpTo(userName, nextMonthStart);
+            long denominator = den == null ? 0L : den;
+            if (denominator <= 0) {
+                logger.info("NATIONAL_IRON_PLUS: no eligible couples for asha {} up to {}", userId, monthEnd);
+                return null;
+            }
+            Long num = ifaFormSubmissionRepository.countWomenGivenIronInMonth(userId, monthStart, nextMonthStart);
+            long numerator = num == null ? 0L : num;
+            double coverage = numerator * 100.0 / denominator;
+            logger.info("NATIONAL_IRON_PLUS: asha {} month {} women given iron {} / eligible couples {} = {}%",
+                    userId, monthStart, numerator, denominator, coverage);
+            if (coverage < 25.0) {
+                return null;
+            }
+            return saveIncentive(activity, 0L, startTs, Timestamp.valueOf(monthEnd.atStartOfDay()), userId);
+        } catch (Exception e) {
+            logger.error("National Iron Plus incentive failed for asha {}: {}", userId, e.getMessage(), e);
+            return null;
+        }
+    }
 
     /**
      * NIPI_CHILDREN for Assam (AMM-2606): Rs. rate (100) once a month per ASHA, in the month of the

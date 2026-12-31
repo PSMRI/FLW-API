@@ -55,6 +55,9 @@ public class IFAFormSubmissionServiceImpl implements IFAFormSubmissionService {
     @Autowired
     private EligibleCoupleRegisterRepo eligibleCoupleRegisterRepo;
 
+    @Autowired
+    private com.iemr.flw.service.IncentiveLogicService incentiveLogicService;
+
     @Override
     public String saveFormData(List<IFAFormSubmissionRequest> requests, Integer userId) {
         try {
@@ -83,6 +86,19 @@ public class IFAFormSubmissionServiceImpl implements IFAFormSubmissionService {
 
     private void checkIFAIncentive(List<IFAFormSubmissionData> entities,Integer userId) {
         try {
+            Integer ashaState = userService.getUserDetail(userId).getStateId();
+            if (Integer.valueOf(StateCode.AM.getStateCode()).equals(ashaState)) {
+                // AMM-2605: monthly 25% coverage, evaluated for each month of the distributions saved
+                Set<LocalDate> months = new HashSet<>();
+                for (IFAFormSubmissionData d : entities) {
+                    LocalDate visit = parseVisitDate(d.getVisitDate());
+                    if (visit != null) {
+                        months.add(visit.withDayOfMonth(1));
+                    }
+                }
+                months.forEach(m -> incentiveLogicService.nationalIronPlusMonthly(userId, m));
+                return;
+            }
             List<IFAFormSubmissionData> records = repository.findByUserId(userId);
             List<EligibleCoupleRegister> eligibleCoupleRegisters = eligibleCoupleRegisterRepo.getECRegRecords(userService.getUserDetail(userId).getUserName());
             int totalEligibleCouples = eligibleCoupleRegisters.size();
@@ -112,6 +128,21 @@ public class IFAFormSubmissionServiceImpl implements IFAFormSubmissionService {
 
 
 
+    }
+
+    private static LocalDate parseVisitDate(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        for (String pattern : new String[] {"dd-MM-yyyy", "yyyy-MM-dd"}) {
+            try {
+                return LocalDate.parse(value.trim().length() > 10 && pattern.startsWith("yyyy")
+                        ? value.trim().substring(0, 10) : value.trim(), DateTimeFormatter.ofPattern(pattern));
+            } catch (Exception ignored) {
+                // try the next pattern
+            }
+        }
+        return null;
     }
 
     private void addIFAIncentive(IFAFormSubmissionData ifaFormSubmissionData, IncentiveActivity incentiveActivityAM) {

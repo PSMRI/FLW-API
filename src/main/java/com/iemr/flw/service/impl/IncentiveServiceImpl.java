@@ -83,6 +83,9 @@ public class IncentiveServiceImpl implements IncentiveService {
     private EligibleCoupleRegisterRepo eligibleCoupleRegisterRepo;
 
     @Autowired
+    private com.iemr.flw.service.IncentiveLogicService incentiveLogicService;
+
+    @Autowired
     private IFAFormSubmissionRepository ifaFormSubmissionRepository;
 
     private final ConcurrentHashMap<String, Object> lockMap = new ConcurrentHashMap<>();
@@ -1277,6 +1280,11 @@ public class IncentiveServiceImpl implements IncentiveService {
 
     private void addIncentiveForIronTablets(Integer userId, String userName, Integer stateId) {
         if (userName == null || stateId == null) {
+            return;
+        }
+        if (stateId.equals(StateCode.AM.getStateCode())) {
+            // AMM-2605: monthly 25% coverage of eligible couples (current month)
+            incentiveLogicService.nationalIronPlusMonthly(userId, LocalDate.now());
             return;
         }
 

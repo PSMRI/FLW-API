@@ -24,4 +24,10 @@ public interface EligibleCoupleRegisterRepo extends JpaRepository<EligibleCouple
 
     @Query(" SELECT ecr FROM EligibleCoupleRegister ecr WHERE ecr.createdBy = :userId")
     List<EligibleCoupleRegister> getECRegRecords(@Param("userId") String userId);
+
+    /** NATIONAL_IRON_PLUS (Assam) denominator: eligible couples registered by the ASHA up to the month end. */
+    @Query(value = "SELECT COUNT(DISTINCT ecr.ben_id) FROM db_iemr.t_eligible_couple_register ecr "
+            + "WHERE ecr.created_by = :userName AND ecr.created_date < :nextMonthStart", nativeQuery = true)
+    Long countEligibleCouplesUpTo(@Param("userName") String userName,
+                                  @Param("nextMonthStart") java.time.LocalDate nextMonthStart);
 }
