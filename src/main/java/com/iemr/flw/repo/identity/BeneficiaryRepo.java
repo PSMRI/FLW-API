@@ -31,6 +31,48 @@ public interface BeneficiaryRepo extends JpaRepository<RMNCHBeneficiaryDetailsRm
     @Query(value = "SELECT beneficiaryRegID FROM db_identity.i_beneficiarydetails_rmnch WHERE BeneficiaryId = :benId", nativeQuery = true)
     Long getBenRegIdFromBenId(@Param("benId") Long benId);
 
+    /**
+     * NIPI_CHILDREN (Assam) denominator: children registered by the ASHA who are 6-59 months old
+     * at some point in the month (born on or before monthEnd - 6 months, after monthStart - 60 months).
+     */
+    @Query(value = """
+            SELECT COUNT(DISTINCT ibd.BeneficiaryId)
+            FROM db_identity.i_beneficiarydetails_rmnch ibd
+            JOIN db_identity.i_beneficiarymapping bm ON bm.BenRegId = ibd.BeneficiaryRegID
+            JOIN db_identity.i_beneficiarydetails bd ON bd.beneficiaryDetailsId = bm.BenDetailsId
+            WHERE bd.createdBy = :userName
+              AND (bd.deleted IS NULL OR bd.deleted = false)
+              AND bd.dob IS NOT NULL
+              AND DATE(bd.dob) <= DATE_SUB(:monthEnd, INTERVAL 6 MONTH)
+              AND DATE(bd.dob) > DATE_SUB(:monthStart, INTERVAL 60 MONTH)
+            """, nativeQuery = true)
+    Long countChildren6To59Months(@Param("userName") String userName,
+                                  @Param("monthStart") java.time.LocalDate monthStart,
+                                  @Param("monthEnd") java.time.LocalDate monthEnd);
+
+    /**
+     * NIPI_CHILDREN (Assam) numerator: distinct children of the same age window given an IFA
+     * bottle by the ASHA in the month (t_ifa_distribution.ifa_provision_date); repeat entries or
+     * several bottles for one child count once.
+     */
+    @Query(value = """
+            SELECT COUNT(DISTINCT ibd.BeneficiaryId)
+            FROM db_iemr.t_ifa_distribution ifa
+            JOIN db_identity.i_beneficiarydetails_rmnch ibd ON ibd.BeneficiaryId = ifa.beneficiary_id
+            JOIN db_identity.i_beneficiarymapping bm ON bm.BenRegId = ibd.BeneficiaryRegID
+            JOIN db_identity.i_beneficiarydetails bd ON bd.beneficiaryDetailsId = bm.BenDetailsId
+            WHERE ifa.user_id = :userId
+              AND ifa.ifa_provision_date >= :monthStart
+              AND ifa.ifa_provision_date < :nextMonthStart
+              AND bd.dob IS NOT NULL
+              AND DATE(bd.dob) <= DATE_SUB(:monthEnd, INTERVAL 6 MONTH)
+              AND DATE(bd.dob) > DATE_SUB(:monthStart, INTERVAL 60 MONTH)
+            """, nativeQuery = true)
+    Long countChildren6To59MonthsGivenIfa(@Param("userId") Integer userId,
+                                          @Param("monthStart") java.time.LocalDate monthStart,
+                                          @Param("monthEnd") java.time.LocalDate monthEnd,
+                                          @Param("nextMonthStart") java.time.LocalDate nextMonthStart);
+
     @Query(nativeQuery = true, value = " SELECT userid FROM db_iemr.m_user WHERE UserName = :userName ")
     Integer getUserIDByUserName(@Param("userName") String userName);
 

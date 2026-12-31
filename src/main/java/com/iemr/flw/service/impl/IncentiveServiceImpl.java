@@ -1467,7 +1467,7 @@ public class IncentiveServiceImpl implements IncentiveService {
 
                     logger.info(
                             "PAYMENT REQUEST Payload: {}",
-                            new Gson().toJson(paymentRequest)
+                            com.iemr.flw.utils.PaymentRequestLog.withoutDocs(paymentRequest)
                     );
 
                     paymentService.sendPaymentRequest(paymentRequest);

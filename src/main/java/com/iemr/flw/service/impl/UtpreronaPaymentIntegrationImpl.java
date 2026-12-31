@@ -41,10 +41,7 @@ public class UtpreronaPaymentIntegrationImpl {
                 objectMapper.writeValueAsString(paymentRequest);
 
         System.out.println("Sending Request:");
-        System.out.println(
-                objectMapper.writerWithDefaultPrettyPrinter()
-                        .writeValueAsString(paymentRequest)
-        );
+        System.out.println(com.iemr.flw.utils.PaymentRequestLog.withoutDocs(paymentRequest));
 
         HttpRequest httpRequest = HttpRequest.newBuilder()
                 .uri(URI.create(API_URL))

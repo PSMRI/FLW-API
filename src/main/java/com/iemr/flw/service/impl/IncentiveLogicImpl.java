@@ -4,6 +4,7 @@ import com.iemr.flw.domain.iemr.IncentiveActivity;
 import com.iemr.flw.domain.iemr.IncentiveActivityRecord;
 import com.iemr.flw.masterEnum.GroupName;
 import com.iemr.flw.masterEnum.StateCode;
+import com.iemr.flw.repo.identity.BeneficiaryRepo;
 import com.iemr.flw.repo.iemr.IncentiveRecordRepo;
 import com.iemr.flw.repo.iemr.IncentivesRepo;
 import com.iemr.flw.repo.iemr.UserServiceRoleRepo;
@@ -37,6 +38,9 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
 
     @Autowired
     private UserServiceRoleRepo userServiceRoleRepo;
+
+    @Autowired
+    private BeneficiaryRepo beneficiaryRepo;
 
     @Override
     public IncentiveActivityRecord incentiveForLeprosyPaucibacillaryConfirmed(
@@ -443,13 +447,8 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
             }
 
             if (stateCode.equals(StateCode.AM.getStateCode())) {
-                return processIncentive(
-                        activityName,
-                        GroupName.CHILD_HEALTH.getDisplayName(),
-                        benId,
-                        treatmentStartDate,
-                        treatmentEndDate,
-                        userId);
+                // AMM-2606: monthly, once per ASHA, when >= 50% of eligible children got IFA
+                return nipiChildrenMonthly(activityName, treatmentStartDate, userId);
             }
 
             // state not supported
@@ -460,6 +459,55 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
             logger.error("Check IFA Exception: ", e);
             return null;
         }    }
+
+    /**
+     * NIPI_CHILDREN for Assam (AMM-2606): Rs. rate (100) once a month per ASHA, in the month of the
+     * IFA provision date, when children given an IFA bottle that month / eligible children 6-59
+     * months registered by her * 100 >= 50. A zero denominator gives no claim. The record has
+     * benId 0, start = first and end = last day of the month.
+     */
+    private IncentiveActivityRecord nipiChildrenMonthly(String activityName, Timestamp provisionDate, Integer userId) {
+        if (provisionDate == null || userId == null) {
+            return null;
+        }
+        IncentiveActivity activity = incentivesRepo.findIncentiveMasterByNameAndGroup(
+                activityName, GroupName.CHILD_HEALTH.getDisplayName());
+        if (activity == null) {
+            logger.info("No IncentiveActivity found for name: {} and group: {}", activityName,
+                    GroupName.CHILD_HEALTH.getDisplayName());
+            return null;
+        }
+        java.time.LocalDate monthStart = provisionDate.toLocalDateTime().toLocalDate().withDayOfMonth(1);
+        java.time.LocalDate monthEnd = monthStart.withDayOfMonth(monthStart.lengthOfMonth());
+        java.time.LocalDate nextMonthStart = monthStart.plusMonths(1);
+        Timestamp startTs = Timestamp.valueOf(monthStart.atStartOfDay());
+
+        IncentiveActivityRecord existing = incentiveRecordRepo.findRecordByActivityIdCreatedDateBenId(
+                activity.getId(), startTs, 0L, userId);
+        if (existing != null) {
+            return existing;
+        }
+        String userName = userServiceRoleRepo.getUserNamedByUserId(userId);
+        if (userName == null) {
+            logger.warn("NIPI_CHILDREN: user name not found for user {}", userId);
+            return null;
+        }
+        Long den = beneficiaryRepo.countChildren6To59Months(userName, monthStart, monthEnd);
+        long denominator = den == null ? 0L : den;
+        if (denominator <= 0) {
+            logger.info("NIPI_CHILDREN: no eligible children 6-59 months for asha {} in {}", userId, monthStart);
+            return null;
+        }
+        Long num = beneficiaryRepo.countChildren6To59MonthsGivenIfa(userId, monthStart, monthEnd, nextMonthStart);
+        long numerator = num == null ? 0L : num;
+        double coverage = numerator * 100.0 / denominator;
+        logger.info("NIPI_CHILDREN: asha {} month {} children given IFA {} / eligible {} = {}%",
+                userId, monthStart, numerator, denominator, coverage);
+        if (coverage < 50.0) {
+            return null;
+        }
+        return saveIncentive(activity, 0L, startTs, Timestamp.valueOf(monthEnd.atStartOfDay()), userId);
+    }
 
     @Override
     public IncentiveActivityRecord incentiveForTbFollowUpIsDrTb(Long benId, Timestamp treatmentStartDate, Timestamp treatmentEndDate, Integer userId) {
