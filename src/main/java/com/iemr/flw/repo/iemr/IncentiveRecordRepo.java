@@ -38,6 +38,20 @@ public interface IncentiveRecordRepo extends JpaRepository<IncentiveActivityReco
 
     Optional<IncentiveActivityRecord> findById(Long id);
 
+    /**
+     * Incentive records of a beneficiary whose documents come from her ANC visit (t_anc_visit:
+     * file_path / MCP card, abortion photos), to re-copy them when the ANC visit is saved again.
+     */
+    @Query(value = """
+            SELECT r.id
+            FROM db_iemr.incentive_activity_record r
+            JOIN db_iemr.m_incentive_activity a ON a.id = r.activity_id
+            WHERE r.ben_id = :benId
+              AND a.activity_name IN ('ANC_REGISTRATION_1ST_TRIM', 'FULL_ANC', 'EPMSMA_HRP_IDENTIFIED',
+                                      'COMPREHENSIVE_ABORTION_CARE', 'FP_PAIUCD', 'FP_IUCD')
+            """, nativeQuery = true)
+    List<Long> findAncDocRecordIdsByBenId(@Param("benId") Long benId);
+
     /** Records of an activity for a beneficiary and ASHA whose start date falls in [from, to). */
     @Query("SELECT COUNT(r) FROM IncentiveActivityRecord r WHERE r.activityId = :activityId AND r.benId = :benId "
             + "AND r.ashaId = :ashaId AND r.startDate >= :from AND r.startDate < :to")

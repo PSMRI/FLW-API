@@ -31,6 +31,9 @@ public interface IncentiveLogicService {
 
     IncentiveActivityRecord incentiveForGiveingIFA(Long benId, Timestamp treatmentStartDate, Timestamp treatmentEndDate, Integer userId);
 
+    /** NATIONAL_IRON_PLUS for Assam (AMM-2605): monthly claim when >= 25% of eligible couples got iron tablets. */
+    IncentiveActivityRecord nationalIronPlusMonthly(Integer userId, java.time.LocalDate dayOfMonth);
+
     IncentiveActivityRecord incentiveForTbSuspected(Long benId, Timestamp treatmentStartDate, Timestamp treatmentEndDate, Integer userId);
 
     IncentiveActivityRecord incentiveForTbPreventiveFollowUp(Long benId, Timestamp completionDate, Timestamp completionDate1, Integer userId);
