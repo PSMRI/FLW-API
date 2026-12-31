@@ -19,6 +19,11 @@ public interface IncentivesRepo extends JpaRepository<IncentiveActivity, Long> {
     @Query("select inc from IncentiveActivity inc where inc.name = :name and inc.group = :group and inc.isDeleted = false")
     IncentiveActivity findIncentiveMasterByNameAndGroup(@Param("name") String name, @Param("group") String group);
 
+    /** Active activities of this name for a state (any group), oldest first. */
+    @Query("select inc from IncentiveActivity inc where inc.name = :name and inc.state = :state "
+            + "and (inc.isDeleted = false or inc.isDeleted is null) order by inc.id")
+    List<IncentiveActivity> findActiveByNameAndState(@Param("name") String name, @Param("state") Integer state);
+
     @Query("SELECT a FROM IncentiveActivity a " +
             "WHERE a.id = :activityId AND " +
             "((:isActivity = true AND a.group = 'ACTIVITY') OR (:isActivity = false AND a.group <> 'ACTIVITY'))")

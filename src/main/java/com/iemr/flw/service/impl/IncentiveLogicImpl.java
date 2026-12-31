@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 
 import java.sql.Timestamp;
 import java.util.Date;
+import java.util.List;
 
 @Service
 public class IncentiveLogicImpl implements IncentiveLogicService {
@@ -487,8 +488,13 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
             IncentiveActivity activity = incentivesRepo.findIncentiveMasterByNameAndGroup(
                     "NATIONAL_IRON_PLUS", GroupName.CHILD_HEALTH.getDisplayName());
             if (activity == null) {
-                logger.info("No IncentiveActivity found for name: NATIONAL_IRON_PLUS and group: {}",
-                        GroupName.CHILD_HEALTH.getDisplayName());
+                // the Assam master may keep it in another group (e.g. Eligible Couple / Family Planning)
+                List<IncentiveActivity> byState = incentivesRepo.findActiveByNameAndState(
+                        "NATIONAL_IRON_PLUS", StateCode.AM.getStateCode());
+                activity = byState.isEmpty() ? null : byState.get(0);
+            }
+            if (activity == null) {
+                logger.info("No active NATIONAL_IRON_PLUS activity in the incentive master for Assam");
                 return null;
             }
             java.time.LocalDate monthStart = dayOfMonth.withDayOfMonth(1);
