@@ -90,7 +90,7 @@ public class UTPReronaPaymentJob implements CommandLineRunner {
 
             log.info("========================================");
             log.info("STATIC PAYMENT REQUEST");
-            log.info("Payload: {}", new Gson().toJson(paymentRequest));
+            log.info("Payload: {}", com.iemr.flw.utils.PaymentRequestLog.withoutDocs(paymentRequest));
             log.info("========================================");
 
             paymentService.sendPaymentRequest(paymentRequest);
@@ -234,7 +234,7 @@ public class UTPReronaPaymentJob implements CommandLineRunner {
                 );
 
                 // Log full request before sending
-                log.info("ASHA {} — Request Payload: {}", ashaId, new Gson().toJson(paymentRequest));
+                log.info("ASHA {} — Request Payload: {}", ashaId, com.iemr.flw.utils.PaymentRequestLog.withoutDocs(paymentRequest));
 
                 // Send payment request to API
                 paymentService.sendPaymentRequest(paymentRequest);
