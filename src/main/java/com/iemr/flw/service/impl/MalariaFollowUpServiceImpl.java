@@ -69,8 +69,6 @@ public class MalariaFollowUpServiceImpl implements MalariaFollowUpService {
           return  false;
 
       }
-
-       return  false;
     }
 
     public List<MalariaFollowListUpDTO> getByUserId(Integer userId) {
