@@ -53,7 +53,8 @@ public class MalariaFollowUpServiceImpl implements MalariaFollowUpService {
               BeanUtils.copyProperties(dto, entity);
               entity.setModifiedBy(jwtUtil.extractUsername(token));
               repository.save(entity);
-              if(entity!=null){
+              if (entity.getTreatmentCompletionDate() != null) {
+                  // incentive only once the treatment is completed
                   incentiveLogicService.incentiveForMalariaFollowUp(
                           entity.getBenId(),
                           new Timestamp(entity.getTreatmentStartDate().getTime()),
@@ -61,9 +62,8 @@ public class MalariaFollowUpServiceImpl implements MalariaFollowUpService {
                           entity.getUserId()
                   );
               }
-
-              return true;
           }
+          return true;
       }catch (Exception e){
           logger.error("Exception saveFollowUp: "+ e.getMessage());
           return  false;
