@@ -682,11 +682,17 @@ public class IncentiveLogicImpl implements IncentiveLogicService {
             }
 
             if (stateCode.equals(StateCode.AM.getStateCode())) {
+                // Paid per case once the treatment (3 days) is completed, in the month of the
+                // treatment completion date.
+                if (treatmentEndDate == null) {
+                    logger.info("Malaria treatment of ben {} not completed yet, no incentive", benId);
+                    return null;
+                }
                 return processIncentive(
                         activityName,
                         GroupName.UMBRELLA_PROGRAMMES.getDisplayName(),
                         benId,
-                        treatmentStartDate,
+                        treatmentEndDate,
                         treatmentEndDate,
                         userId);
             }

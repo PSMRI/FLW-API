@@ -1275,12 +1275,8 @@ public class DiseaseControlServiceImpl implements DiseaseControlService {
         IncentiveActivity incentiveActivityForCollectSlideCG = incentivesRepo.findIncentiveMasterByNameAndGroup("NVBDCP_SLIDE_COLLECTION", GroupName.ACTIVITY.getDisplayName());
 
         if (diseaseScreeningActivity != null) {
-            if(stateId.equals(StateCode.AM.getStateCode())){
-                if (Objects.equals(diseaseScreening.getCaseStatus(), "Confirmed")) {
-                    addIncentive(diseaseScreeningActivity, diseaseScreening);
-
-                }
-            }
+            // Assam: NVBDCP_MALARIA_TREATMENT is paid when the treatment is completed (malaria follow-up,
+            // IncentiveLogicImpl.incentiveForMalariaFollowUp), not when the case is confirmed.
             if(stateId.equals(StateCode.CG.getStateCode())){
                 if (Objects.equals(diseaseScreening.getCaseStatus(), "Confirmed")) {
                     addIncentive(diseaseScreeningActivityCG, diseaseScreening);
