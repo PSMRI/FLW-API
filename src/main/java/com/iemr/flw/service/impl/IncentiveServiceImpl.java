@@ -729,6 +729,20 @@ public class IncentiveServiceImpl implements IncentiveService {
         return Objects.equals(recStatus, reqStatus);
     }
 
+    private boolean isAnmOrCho(Integer callerId) {
+        if (callerId == null) {
+            return false;
+        }
+        try {
+            List<UserServiceRoleDTO> roles = userRepo.getUserRole(callerId);
+            return roles != null && roles.stream().map(UserServiceRoleDTO::getRoleName).filter(Objects::nonNull)
+                    .anyMatch(n -> "ANM".equalsIgnoreCase(n.trim()) || "CHO".equalsIgnoreCase(n.trim()));
+        } catch (RuntimeException e) {
+            logger.warn("Could not read the role of user {}: {}", callerId, e.getMessage());
+            return false;
+        }
+    }
+
     private boolean isAfter24Hours(Timestamp claimedDate) {
         if (claimedDate == null) {
             return false;
@@ -746,7 +760,17 @@ public class IncentiveServiceImpl implements IncentiveService {
     }
     @Override
     public String getAllIncentivesGroupedActivity(GetBenRequestHandler request) {
+        return getAllIncentivesGroupedActivity(request, null);
+    }
+
+    @Override
+    public String getAllIncentivesGroupedActivity(GetBenRequestHandler request, Integer callerId) {
         try {
+            // ANM / CHO pending tab (102) lists the same records as claimedIncentiveByUser: claimed
+            // non-default 102, plus default activities the ASHA Supervisor already approved (105, or
+            // 102 with isApproved), shown as 105. Without this they and their documents were missing.
+            final boolean anmPendingView = Objects.equals(request.getApprovalStatus(), 102)
+                    && isAnmOrCho(callerId);
 
             LocalDate startDate = LocalDate.of(request.getYear(), request.getMonth(), 1);
             LocalDate endDate = startDate.plusMonths(1);
@@ -781,6 +805,13 @@ public class IncentiveServiceImpl implements IncentiveService {
                                                 r.getIsApproved()
                                         );
 
+                                if (anmPendingView) {
+                                    boolean isClaimed = Boolean.TRUE.equals(r.getIsClaimed());
+                                    return isClaimed && (
+                                            (!isDefault && Objects.equals(recordStatus, 102))
+                                                    || Objects.equals(recordStatus, 105)
+                                                    || (isDefault && isApproved && Objects.equals(recordStatus, 102)));
+                                }
                                 // Overdue
                                 if (Objects.equals(requestedStatus, 104)) {
 
@@ -863,11 +894,13 @@ public class IncentiveServiceImpl implements IncentiveService {
 
                 r.setGroupName(groupCategoryName);
                 r.setActivityDec(description);
-
-                return modelMapper.map(r, IncentiveRecordDTO.class);
-
+                IncentiveRecordDTO dto = modelMapper.map(r, IncentiveRecordDTO.class);
+                if (anmPendingView && Objects.equals(r.getApprovalStatus(), 102)
+                        && Boolean.TRUE.equals(r.getIsDefaultActivity()) && Boolean.TRUE.equals(r.getIsApproved())) {
+                    dto.setApprovalStatus(105);
+                }
+                return dto;
             }).collect(Collectors.toList());
-
             attachDocuments(dtos);
             attachParticipants(dtos, activity != null ? activity.getName() : null, request.getUserId());
 

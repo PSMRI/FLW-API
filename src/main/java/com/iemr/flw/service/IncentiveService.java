@@ -17,6 +17,11 @@ public interface IncentiveService {
     String getAllIncentivesGroupedSummary(GetBenRequestHandler requestDTO,Integer userId);
     String getAllIncentivesGroupedActivity(GetBenRequestHandler requestDTO);
 
+    /** Same list, filtered for the logged-in reviewer (callerId from the JWT; null keeps the plain list). */
+    default String getAllIncentivesGroupedActivity(GetBenRequestHandler requestDTO, Integer callerId) {
+        return getAllIncentivesGroupedActivity(requestDTO);
+    }
+
     String updateIncentive(PendingActivityDTO pendingActivityDTO);
     public String updateClaimStatus(Integer ashaId,
                                     Integer month,

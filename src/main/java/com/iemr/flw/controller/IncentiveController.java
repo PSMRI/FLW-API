@@ -144,14 +144,23 @@ public class IncentiveController {
     @Operation(summary = "get high risk assessment data of all beneficiaries registered with given user id")
     @RequestMapping(value = {"/AllIncentiveByActivityId"}, method = {RequestMethod.POST})
     public String getAllIncentivesByActivityIdAndUser(@RequestBody GetBenRequestHandler requestDTO,
-                                                       @RequestHeader(value = "Authorization") String Authorization) {
+                                                       @RequestHeader(value = "Authorization") String Authorization,
+                                                       @RequestHeader(value = "jwtToken", required = false) String jwtToken) {
         OutputResponse response = new OutputResponse();
         try {
+            Integer callerId = null;
+            if (jwtToken != null && !jwtToken.isBlank()) {
+                try {
+                    callerId = jwtUtil.extractUserId(jwtToken);
+                } catch (Exception e) {
+                    logger.warn("AllIncentiveByActivityId: could not read the caller from jwtToken: {}", e.getMessage());
+                }
+            }
 
             if (requestDTO != null) {
                 logger.info("request object with timestamp : " + new Timestamp(System.currentTimeMillis()) + " "
                         + requestDTO);
-                String s = incentiveService.getAllIncentivesGroupedActivity(requestDTO);
+                String s = incentiveService.getAllIncentivesGroupedActivity(requestDTO, callerId);
                 logger.info("User Incentive:" + s);
                 if (s != null)
                     response.setResponse(s);
