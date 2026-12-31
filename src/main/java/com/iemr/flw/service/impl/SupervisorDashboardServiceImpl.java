@@ -99,7 +99,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 .withDayOfMonth(5);
 
         boolean isOverDue =
-                (rollName.equalsIgnoreCase("ANM") || rollName.equalsIgnoreCase("ASHA Supervisor"))
+                (isAnmOrAssamCho(rollName, stateId) || rollName.equalsIgnoreCase("ASHA Supervisor"))
                         && today.isAfter(dueDate);
 
 
@@ -657,7 +657,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                             }
                         }
                     }
-                }else if("ANM".equalsIgnoreCase(rollName)){
+                }else if(isAnmOrAssamCho(rollName, stateId)){
                     List<Object[]> statusRows = dashboardRepo.getIncentiveStatusByAshaIdsForAnm(ashaIDs, startDate, endDate);
                     if (statusRows != null) {
                         for (Object[] sRow : statusRows) {
@@ -777,7 +777,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 .withDayOfMonth(5);
 
             boolean isOverDue =
-                    ("ANM".equalsIgnoreCase(roleName)
+                    (isAnmOrAssamCho(roleName, supervisorstateCode)
                             || "ASHA Supervisor".equalsIgnoreCase(roleName))
                             && today.isAfter(dueDate);
 
@@ -1394,7 +1394,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                         counts[0], counts[1], counts[2], counts[3]);
 
                 if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
-                    if(roleName.equalsIgnoreCase("ANM")){
+                    if(isAnmOrAssamCho(roleName, stateCode)){
                         verified = counts[0] != null ? ((Number) counts[0]).longValue() : 0;
                         rejected = counts[2] != null ? ((Number) counts[2]).longValue() : 0;
                         if(approvalStatusID.equals(106)){
@@ -1544,6 +1544,13 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
         }
     }
 
+    /** ANM, or a CHO in Assam (stateCode 5): there the CHO reviews and approves incentives like the ANM. */
+    private static boolean isAnmOrAssamCho(String roleName, Integer stateId) {
+        return "ANM".equalsIgnoreCase(roleName)
+                || ("CHO".equalsIgnoreCase(roleName)
+                        && Integer.valueOf(StateCode.AM.getStateCode()).equals(stateId));
+    }
+
     @Transactional
     public int updateApprovalStatus(Integer ashaId,
                                     Integer month,
@@ -1589,7 +1596,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                      ashaId, 105, startDate, endDate,
                                      approvalDate, ashaSupervisorUserId,
                                      ashaSupervisorDetails.getUserName());
-                         }else if("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())){
+                         }else if(isAnmOrAssamCho(ashaSupervisorDetails.getRoleName(), ashaSupervisorDetails.getStateId())){
 
                              updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRangeForDefaultActivity(
                                      ashaId, approvalStatus, startDate, endDate,
@@ -1608,7 +1615,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                      approvalDate, ashaSupervisorUserId,
                                      ashaSupervisorDetails.getUserName());
 
-                         } else if("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())){
+                         } else if(isAnmOrAssamCho(ashaSupervisorDetails.getRoleName(), ashaSupervisorDetails.getStateId())){
 
                              updatedCount = incentiveRecordRepo.updateApprovalStatusByAshaAndDateRangeForDefaultActivity(
                                      ashaId, approvalStatus, startDate, endDate,
@@ -1649,7 +1656,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                              if ("ASHA Supervisor".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
                                  updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveIds(
                                          ids, ashaId, 105, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
-                             } else if ("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())) {
+                             } else if (isAnmOrAssamCho(ashaSupervisorDetails.getRoleName(), ashaSupervisorDetails.getStateId())) {
                                  updatedCount = incentiveRecordRepo.updateApprovalStatusByIncentiveIds(
                                          ids, ashaId, approvalStatus, approvalDate, ashaSupervisorUserId, ashaSupervisorDetails.getUserName());
                              }
@@ -1671,7 +1678,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                              }
 
 
-                         } else if("ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName())){
+                         } else if(isAnmOrAssamCho(ashaSupervisorDetails.getRoleName(), ashaSupervisorDetails.getStateId())){
 
                              if (incentiveIds != null && !incentiveIds.trim().isEmpty()) {
                                  List<Long> ids = Arrays.stream(incentiveIds.split(","))
@@ -1709,7 +1716,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 boolean isFinalApprover =
                         (ashaSupervisorDetails.getStateId().equals(StateCode.AM.getStateCode())
                                 || ashaSupervisorDetails.getStateId().equals(StateCode.CG.getStateCode()))
-                                && "ANM".equalsIgnoreCase(ashaSupervisorDetails.getRoleName());
+                                && isAnmOrAssamCho(ashaSupervisorDetails.getRoleName(), ashaSupervisorDetails.getStateId());
 
                 if (isApproved && isFinalApprover) {
                     List<IncentiveActivityRecord> approvedRecords;
