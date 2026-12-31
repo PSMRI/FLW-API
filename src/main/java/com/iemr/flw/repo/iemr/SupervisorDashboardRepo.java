@@ -194,6 +194,27 @@ public interface SupervisorDashboardRepo extends JpaRepository<IncentiveActivity
 			@Param("startDate") Timestamp startDate,
 			@Param("endDate") Timestamp endDate);
 
+	// Assam ASHA Supervisor: default (not yet approved) + all non-default activities.
+	@Query(value = "SELECT iar.asha_id, "
+			+ "COUNT(*) AS totalRecords, "
+			+ "SUM(CASE WHEN iar.approval_status = 101 THEN 1 ELSE 0 END) AS verified, "
+			+ "SUM(CASE WHEN iar.approval_status = 103 THEN 1 ELSE 0 END) AS rejected, "
+			+ "SUM(CASE WHEN iar.approval_status = 102 THEN 1 ELSE 0 END) AS pending, "
+			+ "SUM(CASE WHEN iar.approval_status IN (101, 105) THEN 1 ELSE 0 END) AS approved "
+			+ "FROM incentive_activity_record iar "
+			+ "WHERE iar.asha_id IN (:ashaIds) "
+			+ "AND iar.created_date >= :startDate "
+			+ "AND iar.is_claimed = true "
+			+ "AND ((iar.is_default_activity = true AND iar.is_approved = false) "
+			+ "     OR iar.is_default_activity = false OR iar.is_default_activity IS NULL) "
+			+ "AND iar.created_date < :endDate "
+			+ "GROUP BY iar.asha_id",
+			nativeQuery = true)
+	List<Object[]> getAllIncentiveStatusByAshaIdsForSupervisor(
+			@Param("ashaIds") List<Integer> ashaIds,
+			@Param("startDate") Timestamp startDate,
+			@Param("endDate") Timestamp endDate);
+
 
 //	@Query(value = """
 //    SELECT
