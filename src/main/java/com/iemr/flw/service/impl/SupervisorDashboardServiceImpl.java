@@ -231,11 +231,13 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             if ("ASHA Supervisor".equalsIgnoreCase(rollName)) {
 
                 List<Object[]> statusRows =
-                        dashboardRepo.getDefaultIncentiveStatusByAshaIds(
+                        (Integer.valueOf(StateCode.AM.getStateCode()).equals(stateId)
+                                ? dashboardRepo.getAllIncentiveStatusByAshaIdsForSupervisor(ashaIDs, startDate, endDate)
+                                : dashboardRepo.getDefaultIncentiveStatusByAshaIds(
                                 ashaIDs,
                                 startDate,
                                 endDate
-                        );
+                        ));
 
                 if (statusRows != null) {
                     for (Object[] statusRow : statusRows) {
@@ -272,11 +274,13 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                 // ASHA Supervisor: only default unclaimed activities
                 List<Object[]> unclaimedRows =
-                        dashboardRepo.getDefaultUnclaimedCountByAshaIds(
+                        (Integer.valueOf(StateCode.AM.getStateCode()).equals(stateId)
+                                ? dashboardRepo.getUnclaimedCountByAshaIds(ashaIDs, startDate, endDate)
+                                : dashboardRepo.getDefaultUnclaimedCountByAshaIds(
                                 ashaIDs,
                                 startDate,
                                 endDate
-                        );
+                        ));
 
                 if (unclaimedRows != null) {
                     for (Object[] unclaimedRow : unclaimedRows) {
@@ -592,7 +596,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
               if(stateId.equals(StateCode.CG.getStateCode()) || stateId.equals(StateCode.AM.getStateCode())){
                 if("ASHA Supervisor".equalsIgnoreCase(rollName)){
-                    List<Object[]> statusRows = dashboardRepo.getDefaultIncentiveStatusByAshaIds(ashaIDs, startDate, endDate);
+                    List<Object[]> statusRows = (Integer.valueOf(StateCode.AM.getStateCode()).equals(stateId)
+                                ? dashboardRepo.getAllIncentiveStatusByAshaIdsForSupervisor(ashaIDs, startDate, endDate)
+                                : dashboardRepo.getDefaultIncentiveStatusByAshaIds(ashaIDs, startDate, endDate));
                     logger.info(
                             "Supervisor dashboard: role={}, today={}, dueDate={}, " +
                                     "isOverDue={}, month={}, year={}, ashaIDs={}",
@@ -759,6 +765,10 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
 
         String roleName = userService.getUserDetail(supervisorId).getRoleName();
+        // Assam (stateCode 5): ASHA Supervisor sees and approves default + non-default activities.
+        // CG keeps default activities only.
+        final boolean includeNonDefault = "ASHA Supervisor".equalsIgnoreCase(roleName)
+                && Integer.valueOf(StateCode.AM.getStateCode()).equals(supervisorstateCode);
 
         LocalDate currentMonthStartDate = LocalDate.of(year, month, 1);
 
@@ -876,7 +886,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                         countList = incentiveRecordRepo.getStatusUnclaimedCountByAshaId(ashaId, startDate, endDate);
 
                     }else {
-                        countList = incentiveRecordRepo.getStatusCountByAshaIdOfDefaultActivity(ashaId, startDate, endDate);
+                        countList = includeNonDefault
+                                ? incentiveRecordRepo.getStatusCountByAshaIdOfAllActivity(ashaId, startDate, endDate)
+                                : incentiveRecordRepo.getStatusCountByAshaIdOfDefaultActivity(ashaId, startDate, endDate);
 
                     }
 
@@ -909,7 +921,10 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 if(stateCode.equals(StateCode.CG.getStateCode()) || stateCode.equals(StateCode.AM.getStateCode())){
 
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
-                        totalAmount = incentiveRecordRepo.getDefaultActivityTotalAmountByAsha(
+                        totalAmount = includeNonDefault
+                                ? incentiveRecordRepo.getAllActivityTotalAmountByAshaForSupervisor(
+                                ashaId, startDate, endDate, approvalStatusID, stateCode)
+                                : incentiveRecordRepo.getDefaultActivityTotalAmountByAsha(
                                 ashaId, startDate, endDate, approvalStatusID, stateCode);
 
                     }else if("ANM".equalsIgnoreCase(roleName) || "CHO".equalsIgnoreCase(roleName) ){
@@ -945,7 +960,8 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
                                    .filter(record ->
                                            (Objects.equals(record.getApprovalStatus(), 102)
-                                                   || Objects.equals(record.getApprovalStatus(), 104)) && record.getIsDefaultActivity()
+                                                   || Objects.equals(record.getApprovalStatus(), 104))
+                                                   && (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                    )
 
 
@@ -1048,9 +1064,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                          Objects.equals(record.getApprovalStatus(), 102)
                                  )
                                  .filter(record ->
-                                         Boolean.TRUE.equals(
-                                                 record.getIsDefaultActivity()
-                                         )
+                                         (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                  )
                                  .peek(record -> {
                                      logger.info(
@@ -1089,9 +1103,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                              incentiveActivityRecord = dbRecords.stream()
                                      .filter(record ->
                                              Objects.equals(record.getApprovalStatus(), 103)
-                                                     && Boolean.TRUE.equals(
-                                                     record.getIsDefaultActivity()
-                                             )
+                                                     && (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                      )
                                      .collect(Collectors.toList());
                          }
@@ -1118,9 +1130,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                          )
                                  )
                                  .filter(record ->
-                                         Boolean.TRUE.equals(
-                                                 record.getIsDefaultActivity()
-                                         )
+                                         (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                  )
                                  .peek(record ->
                                          record.setApprovalStatus(104)
@@ -1149,9 +1159,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                                          record.getApprovalStatus(), 105
                                                  )
                                          )
-                                                 && Boolean.TRUE.equals(
-                                                 record.getIsDefaultActivity()
-                                         )
+                                                 && (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                  )
                                  .collect(Collectors.toList());
 
@@ -1166,9 +1174,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                          incentiveActivityRecord = dbRecords.stream()
                                  .filter(record ->
                                          Objects.equals(record.getApprovalStatus(), 102)
-                                                 && Boolean.TRUE.equals(
-                                                 record.getIsDefaultActivity()
-                                         )
+                                                 && (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                                  && !Boolean.TRUE.equals(
                                                  record.getIsClaimed()
                                          )
@@ -1202,9 +1208,7 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                                                          record.getApprovalStatus(), 105
                                                  )
                                          )
-                                                 && Boolean.TRUE.equals(
-                                                 record.getIsDefaultActivity()
-                                         )
+                                                 && (includeNonDefault || Boolean.TRUE.equals(record.getIsDefaultActivity()))
                                  )
                                  .collect(Collectors.toList());
 

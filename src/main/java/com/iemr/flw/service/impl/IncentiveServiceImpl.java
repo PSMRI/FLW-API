@@ -511,6 +511,8 @@ public class IncentiveServiceImpl implements IncentiveService {
 
         Integer stateId = userRepo.getUserRole(request.getUserId()).get(0).getStateId();
         boolean isCG = stateId != null && stateId.intValue() == StateCode.CG.getStateCode();
+        // Assam (stateCode 5): ASHA Supervisor sees default + non-default activities; CG default only.
+        final boolean includeNonDefault = stateId != null && stateId.intValue() == StateCode.AM.getStateCode();
 
         logger.info("Request getAllIncentivesGroupedSummary: {}", reqStatus);
 
@@ -548,20 +550,20 @@ public class IncentiveServiceImpl implements IncentiveService {
             if (Integer.valueOf(104).equals(reqStatus)) {
                 records = records.stream()
                         .filter(r -> validIds.contains(r.getActivityId())
-                                && Boolean.TRUE.equals(r.getIsDefaultActivity())
+                                && (includeNonDefault || Boolean.TRUE.equals(r.getIsDefaultActivity()))
                                 && Objects.equals(r.getApprovalStatus(), 102))
                         .collect(Collectors.toList());
             } else if (Integer.valueOf(102).equals(reqStatus)) {
                 records = records.stream()
                         .filter(r -> validIds.contains(r.getActivityId())
-                                && Boolean.TRUE.equals(r.getIsDefaultActivity())
+                                && (includeNonDefault || Boolean.TRUE.equals(r.getIsDefaultActivity()))
                                 && Objects.equals(r.getApprovalStatus(), 102))
                         .collect(Collectors.toList());
 
             }else {
                 records = records.stream()
                         .filter(r -> validIds.contains(r.getActivityId())
-                                && Boolean.TRUE.equals(r.getIsDefaultActivity()))
+                                && (includeNonDefault || Boolean.TRUE.equals(r.getIsDefaultActivity())))
                         .collect(Collectors.toList());
             }
 

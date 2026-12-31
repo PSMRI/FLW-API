@@ -138,6 +138,24 @@ public interface IncentiveRecordRepo extends JpaRepository<IncentiveActivityReco
             @Param("startDate") Timestamp startDate,
             @Param("endDate") Timestamp endDate);
 
+    // Assam ASHA Supervisor: same counts as above, default + non-default activities.
+    @Query("""
+            SELECT
+                SUM(CASE WHEN record.approvalStatus = 101 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN record.approvalStatus = 102 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN record.approvalStatus = 103 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN record.approvalStatus IN (101,105) THEN 1 ELSE 0 END)
+            FROM IncentiveActivityRecord record
+            WHERE record.ashaId = :ashaId
+            AND record.isClaimed = true
+            AND record.createdDate >= :startDate
+            AND record.createdDate < :endDate
+            """)
+    List<Object[]> getStatusCountByAshaIdOfAllActivity(
+            @Param("ashaId") Integer ashaId,
+            @Param("startDate") Timestamp startDate,
+            @Param("endDate") Timestamp endDate);
+
 
     @Query("""
             SELECT
@@ -248,6 +266,27 @@ public interface IncentiveRecordRepo extends JpaRepository<IncentiveActivityReco
             "     OR (:approvalStatus NOT IN (101,105) AND record.approvalStatus = :approvalStatus)" +
             ")")
     Long getDefaultActivityTotalAmountByAsha(
+            @Param("ashaId") Integer ashaId,
+            @Param("fromDate") Timestamp fromDate,
+            @Param("toDate") Timestamp toDate,
+            @Param("approvalStatus") Integer approvalStatus,
+            @Param("stateCode") Integer stateCode);
+
+    // Assam ASHA Supervisor: same total as above, default + non-default activities.
+    @Query("SELECT COALESCE(SUM(record.amount), 0) " +
+            "FROM IncentiveActivityRecord record " +
+            "JOIN IncentiveActivity master ON record.activityId = master.id " +
+            "WHERE record.ashaId = :ashaId " +
+            "AND master.state = :stateCode " +
+            "AND record.isClaimed = true " +
+            "AND record.startDate >= :fromDate " +
+            "AND record.endDate <= :toDate " +
+            "AND (" +
+            "     :approvalStatus = 0 " +
+            "     OR (:approvalStatus IN (101,105) AND record.approvalStatus IN (101,105)) " +
+            "     OR (:approvalStatus NOT IN (101,105) AND record.approvalStatus = :approvalStatus)" +
+            ")")
+    Long getAllActivityTotalAmountByAshaForSupervisor(
             @Param("ashaId") Integer ashaId,
             @Param("fromDate") Timestamp fromDate,
             @Param("toDate") Timestamp toDate,
