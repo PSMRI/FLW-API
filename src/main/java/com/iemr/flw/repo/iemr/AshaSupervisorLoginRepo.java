@@ -110,7 +110,8 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 					"WHERE asm.supervisorUserID = :supervisorUserID " +
 					"AND asm.facilityID = :facilityID " +
 					"AND asm.deleted = false " +
-					"AND iar.is_default_activity = true " +
+					// Assam ASHA Supervisor (allActivities): default and non-default activities
+					"AND (iar.is_default_activity = true OR :allActivities = true) " +
 					"AND iar.start_date >= :startDate " +
 					"AND iar.end_date < :endDate " +
 
@@ -139,7 +140,8 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 			@Param("facilityID") Integer facilityID,
 			@Param("approvalStatus") Integer approvalStatus,
 			@Param("startDate") Timestamp startDate,
-			@Param("endDate") Timestamp endDate
+			@Param("endDate") Timestamp endDate,
+			@Param("allActivities") boolean allActivities
 	);
 
 	@Query(value =
@@ -165,7 +167,8 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 
 					"WHERE asm.supervisorUserID = :supervisorUserID " +
 					"AND asm.deleted = false " +
-					"AND iar.is_default_activity = true " +
+					// Assam ASHA Supervisor (allActivities): default and non-default activities
+					"AND (iar.is_default_activity = true OR :allActivities = true) " +
 					"AND iar.start_date >= :startDate " +
 					"AND iar.end_date < :endDate " +
 
@@ -194,7 +197,8 @@ public interface AshaSupervisorLoginRepo extends CrudRepository<AshaSupervisorMa
 			@Param("supervisorUserID") Integer supervisorUserID,
 			@Param("approvalStatus") Integer approvalStatus,
 			@Param("startDate") Timestamp startDate,
-			@Param("endDate") Timestamp endDate
+			@Param("endDate") Timestamp endDate,
+			@Param("allActivities") boolean allActivities
 	);
 
 

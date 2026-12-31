@@ -824,24 +824,24 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
                 if(supervisorstateCode.equals(StateCode.CG.getStateCode())){
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
-                                supervisorId, approvalStatusID, startDate, endDate);
+                                supervisorId, approvalStatusID, startDate, endDate, includeNonDefault);
                     }
                 }else if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
-                                supervisorId, approvalStatusID, startDate, endDate);
+                                supervisorId, approvalStatusID, startDate, endDate, includeNonDefault);
                     }
                 }
             } else {
                 if(supervisorstateCode.equals(StateCode.CG.getStateCode())){
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
-                                supervisorId, approvalStatusID, startDate, endDate);
+                                supervisorId, approvalStatusID, startDate, endDate, includeNonDefault);
                     }
                 }else if(supervisorstateCode.equals(StateCode.AM.getStateCode())){
                     if("ASHA Supervisor".equalsIgnoreCase(roleName)){
                         rows = ashaSupervisorLoginRepo.getAshasAtFacilityCg(
-                                supervisorId, facilityId, approvalStatusID, startDate, endDate);
+                                supervisorId, facilityId, approvalStatusID, startDate, endDate, includeNonDefault);
                     }
                 }
 
@@ -1440,14 +1440,25 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
 
 
+            // "All" (approvalStatusID 0, e.g. Total ASHAs): the counts above cover claimed records
+            // only, so an ASHA who has not claimed yet had all zeros and was left out. Count her
+            // unclaimed records here (same rule as the Unclaimed tile).
+            if (approvalStatusID.equals(0)) {
+                List<Object[]> unclaimedRows = ("ASHA Supervisor".equalsIgnoreCase(roleName) && !includeNonDefault)
+                        ? dashboardRepo.getDefaultUnclaimedCountByAshaIds(Collections.singletonList(ashaId), startDate, endDate)
+                        : dashboardRepo.getUnclaimedCountByAshaIds(Collections.singletonList(ashaId), startDate, endDate);
+                unclaimedCount = 0;
+                if (unclaimedRows != null && !unclaimedRows.isEmpty() && unclaimedRows.get(0)[1] != null) {
+                    unclaimedCount = ((Number) unclaimedRows.get(0)[1]).longValue();
+                }
+            }
+
             if (verified > 0) overallVerified++;
             if (rejected > 0) overallRejected++;
             if (pending > 0) {
                 if (isOverDue) overallOverDue++; else overallPending++;
             }
             if (unclaimedCount > 0) overallUnclaimed++;
-
-            if (unclaimedCount > 0) overallUnclaimed += 1;
 
             asha.put("pending", pending);
             asha.put("verified", verified);
@@ -1459,7 +1470,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
             if (!activityList.isEmpty()) {
                 approvalStatus = (int) activityList.get(0).get("approvalStatus");
             }
-            if ((!approvalStatusID.equals(106) || !facilityId.equals(0))) {
+            // Unclaimed (106) and All (0) list ASHAs without a claimed amount too (name only),
+            // for one sub centre as well as for all sub centres.
+            if (!approvalStatusID.equals(106) && !approvalStatusID.equals(0)) {
 
                 if (totalAmount == null || totalAmount <= 0) {
                     logger.info(
@@ -1483,6 +1496,9 @@ public class SupervisorDashboardServiceImpl implements SupervisorDashboardServic
 
             if (pending == 0 && verified == 0 && rejected == 0 && unclaimedCount == 0 && overDue==0) continue;
 
+            if (approvalStatusID.equals(0) && activityList.isEmpty() && unclaimedCount > 0) {
+                approvalStatus = 106;
+            }
             if (approvalStatusID.equals(0)) {
                 asha.put("approvalStatus", approvalStatus);
 
