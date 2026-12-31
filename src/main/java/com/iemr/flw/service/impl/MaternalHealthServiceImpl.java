@@ -272,6 +272,7 @@ public class MaternalHealthServiceImpl implements MaternalHealthService {
 
             logger.info("ANC visit details saved");
             checkAndAddIncentives(ancList, userId);
+            resyncAncIncentiveDocs(ancList);
 
             return "no of anc details saved: " + ancList.size();
 
@@ -871,6 +872,30 @@ public class MaternalHealthServiceImpl implements MaternalHealthService {
         lockMap.remove(lockKey, lock);
     }
 
+
+    /**
+     * FLW-1297: an MCP card / file added to an ANC visit after its incentive was created (the visit
+     * saved again with the image) is copied to the incentive's documents now, not only by the
+     * 30-minute pending sync. New incentives are synced by IncentiveRecordDocListener.
+     */
+    private void resyncAncIncentiveDocs(List<ANCVisit> ancList) {
+        try {
+            ancList.stream()
+                    .filter(v -> v.getBenId() != null)
+                    .filter(v -> notBlankText(v.getFilePath()) || notBlankText(v.getAbortionImg1())
+                            || notBlankText(v.getAbortionImg2()))
+                    .map(ANCVisit::getBenId)
+                    .distinct()
+                    .forEach(benId -> recordRepo.findAncDocRecordIdsByBenId(benId)
+                            .forEach(IncentiveDocService::syncAfterCommit));
+        } catch (RuntimeException e) {
+            logger.warn("ANC incentive documents could not be re-synced: {}", e.getMessage());
+        }
+    }
+
+    private static boolean notBlankText(String s) {
+        return s != null && !s.isBlank();
+    }
 
     private void checkAndAddIncentives(List<ANCVisit> ancList, Integer userId) {
 
